@@ -35,7 +35,7 @@ def test_padding_invariance(loaded, tokenized):
     batched = ex.extract(tokenized)
     singles = [ex.extract([p])[0] for p in tokenized]
     for b, s in zip(batched, singles):
-        assert torch.allclose(b.router_logits, s.router_logits, atol=1e-5)
+        assert torch.allclose(b.router_logits, s.router_logits, atol=1e-4)  # float32 noise from different batch shapes
 
 
 def test_matches_reference_causal_lm_router_logits(loaded, tokenized):
@@ -84,7 +84,7 @@ def test_prompt_response_trace_uses_exact_ids_and_boundary(loaded, tokenized):
         assert t.input_ids.tolist() == p.prompt_token_ids + r.token_ids
         assert t.prompt_len == len(p.prompt_token_ids)
         # Causal attention: the prompt prefix is unchanged by appending a response.
-        assert torch.allclose(t.router_logits[:, : t.prompt_len], prompt_trace.router_logits, atol=1e-5)
+        assert torch.allclose(t.router_logits[:, : t.prompt_len], prompt_trace.router_logits, atol=1e-4)
         assert torch.allclose(t.lm_entropy[: t.prompt_len], prompt_trace.lm_entropy, atol=1e-4)
 
 

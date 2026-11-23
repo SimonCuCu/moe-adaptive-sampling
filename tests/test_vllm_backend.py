@@ -1,5 +1,4 @@
-"""vLLM backend: argument/result mapping against a fake engine (CPU), plus a real
-GPU smoke test that only runs when vLLM and CUDA are available (start of M3)."""
+"""vLLM backend: argument/result mapping against a fake engine (CPU)."""
 
 from __future__ import annotations
 
@@ -10,7 +9,7 @@ import torch
 
 from moe_adaptive_sampling.config import ModelConfig, SamplingParams, VLLMConfig
 from moe_adaptive_sampling.inference.sampling.base import request_seed
-from moe_adaptive_sampling.inference.sampling.vllm_backend import VLLMSamplingBackend, vllm_available
+from moe_adaptive_sampling.inference.sampling.vllm_backend import VLLMSamplingBackend
 
 
 class FakeSamplingParams:
@@ -95,23 +94,50 @@ def test_prompt_id_mismatch_is_detected(olmoe_tokenized):
 def test_synthetic_model_needs_local_path_for_vllm():
     from moe_adaptive_sampling.inference.sampling.vllm_backend import build_vllm_engine
 
-    if not vllm_available():
-        with pytest.raises(ImportError):
-            build_vllm_engine(ModelConfig(key="tiny-olmoe"), VLLMConfig())
-    else:
-        with pytest.raises(ValueError, match="local_path"):
-            build_vllm_engine(ModelConfig(key="tiny-olmoe"), VLLMConfig())
+    # Config validation runs before vLLM is imported, with or without vLLM installed.
+    with pytest.raises(ValueError, match="local_path"):
+        build_vllm_engine(ModelConfig(key="tiny-olmoe"), VLLMConfig())
 
 
-@pytest.mark.gpu
-@pytest.mark.skipif(not (vllm_available() and torch.cuda.is_available()), reason="needs vLLM and CUDA")
-def test_real_vllm_engine_smoke(tmp_path, olmoe_tokenized):
-    from moe_adaptive_sampling.models.tiny import materialize_tiny_model
+@pytest.mark.parametrize(
+    "extra",
+    [{"revision": "B"}, {"model": "other/model"}, {"tokenizer_revision": "B"},
+     {"enable_prefix_caching": True}, {"max_model_len": 8192}],
+)
+def test_extra_cannot_override_managed_engine_kwargs(extra):
+    from moe_adaptive_sampling.inference.sampling.vllm_backend import build_vllm_engine
 
-    path = materialize_tiny_model("tiny-olmoe", tmp_path / "tiny-olmoe")
-    backend = VLLMSamplingBackend(
-        ModelConfig(key="tiny-olmoe", local_path=str(path), dtype="float16"),
-        VLLMConfig(gpu_memory_utilization=0.2, max_model_len=512, enforce_eager=True),
+    with pytest.raises(ValueError, match="managed engine arguments"):
+        build_vllm_engine(ModelConfig(key="olmoe-1b-7b", revision="A"), VLLMConfig(extra=extra))
+
+
+def test_unrelated_extra_is_passed_and_managed_fields_come_from_config(monkeypatch):
+    import sys
+    import types
+
+    from moe_adaptive_sampling.inference.sampling.vllm_backend import build_vllm_engine
+
+    captured = {}
+
+    class FakeLLM:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setitem(sys.modules, "vllm", types.SimpleNamespace(LLM=FakeLLM))
+    # setenv + delenv makes monkeypatch restore the original environment afterwards.
+    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "unset")
+    monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD")
+    build_vllm_engine(
+        ModelConfig(key="olmoe-1b-7b", revision="A", tokenizer_revision="T"),
+        VLLMConfig(max_model_len=4096, extra={"swap_space": 8}),
     )
-    results = backend.generate(olmoe_tokenized, SamplingParams(n=2, temperature=0.8, max_tokens=8, seed=1), "pool")
-    assert all(len(r.samples) == 2 for r in results)
+    assert captured["swap_space"] == 8
+    assert captured["revision"] == "A" and captured["tokenizer_revision"] == "T"
+    assert captured["model"] == captured["tokenizer"] == "allenai/OLMoE-1B-7B-0924-Instruct"
+    assert captured["max_model_len"] == 4096 and captured["enable_prefix_caching"] is False
+    import os
+
+    assert os.environ["VLLM_WORKER_MULTIPROC_METHOD"] == "spawn"
+
+
+# The real-engine GPU smoke tests live in tests/test_gpu.py.

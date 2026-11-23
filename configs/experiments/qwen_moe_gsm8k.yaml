@@ -16,7 +16,7 @@ sampling_backend:
   backend: vllm
   vllm:
     gpu_memory_utilization: 0.6
-    max_model_len: 4096
+    max_model_len: 32768          # = native max_position_embeddings; lower it if KV cache does not fit
     enable_prefix_caching: false
 pool: {n: 20, temperature: 0.7, top_p: 0.95, max_tokens: 512, seed: 1234}
 greedy: {n: 1, temperature: 0.0, max_tokens: 512, seed: null}

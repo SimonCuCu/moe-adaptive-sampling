@@ -60,9 +60,11 @@ def build_char_tokenizer() -> PreTrainedTokenizerFast:
 def _tiny_hf_config(key: str, vocab_size: int, tokenizer: PreTrainedTokenizerFast):
     common = dict(
         vocab_size=vocab_size,
-        hidden_size=32,
-        num_attention_heads=4,
-        num_key_value_heads=2,
+        # head_dim = 128 / 2 = 64. vLLM's FlashAttention needs head_dim >= 32; smaller
+        # heads fall back to FlexAttention, whose compilation crashes in vLLM 0.10.1.
+        hidden_size=128,
+        num_attention_heads=2,
+        num_key_value_heads=1,
         max_position_embeddings=1024,
         pad_token_id=tokenizer.pad_token_id,
         bos_token_id=tokenizer.bos_token_id,

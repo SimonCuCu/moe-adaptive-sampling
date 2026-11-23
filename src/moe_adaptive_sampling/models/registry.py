@@ -69,9 +69,15 @@ _SPECS = [
         notes="Base checkpoint for few-shot CoT (open question 1).",
     ),
     # --- Tiny synthetic models (CPU tests) ------------------------------------ #
+    # Bump the "-vN" suffix of hf_id whenever tiny.py changes the architecture or
+    # weights: it is recorded as model_source, so artifacts from older tiny models
+    # fail the provenance binding check instead of being reused under the same key.
+    # This covers in-memory tiny models only: a materialized tiny model is identified by
+    # its local_path, so regenerate saved checkpoints into a new version-specific directory.
+    # v2: head_dim 64 (hidden 128, 2 heads) so vLLM can use FlashAttention.
     ModelSpec(
         key="tiny-olmoe",
-        hf_id="synthetic/tiny-olmoe",
+        hf_id="synthetic/tiny-olmoe-v2",
         architecture="olmoe",
         num_layers=2,
         num_experts=8,
@@ -81,7 +87,7 @@ _SPECS = [
     ),
     ModelSpec(
         key="tiny-qwen2-moe",
-        hf_id="synthetic/tiny-qwen2-moe",
+        hf_id="synthetic/tiny-qwen2-moe-v2",
         architecture="qwen2_moe",
         num_layers=3,
         num_experts=6,

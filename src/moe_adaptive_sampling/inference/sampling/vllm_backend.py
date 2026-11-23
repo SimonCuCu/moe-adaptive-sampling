@@ -28,12 +28,35 @@ def vllm_available() -> bool:
     return True
 
 
-def build_vllm_engine(model_config: ModelConfig, cfg: VLLMConfig):
-    """Construct `vllm.LLM` with the GPU settings from the config."""
-    try:
-        from vllm import LLM
-    except ImportError as e:
-        raise ImportError("vLLM is not installed; install with `pip install -e .[gpu]` on a CUDA machine") from e
+# `vllm.LLM` arguments derived from ModelConfig / VLLMConfig. `VLLMConfig.extra` must not
+# set them: provenance is recorded from the configs, so an override would make the
+# manifest describe a different model, tokenizer or cache policy than the one served.
+MANAGED_ENGINE_KWARGS = frozenset(
+    {
+        "model",
+        "tokenizer",
+        "revision",
+        "tokenizer_revision",
+        "dtype",
+        "tensor_parallel_size",
+        "gpu_memory_utilization",
+        "enable_prefix_caching",
+        "enforce_eager",
+        "seed",
+        "trust_remote_code",
+        "max_model_len",
+    }
+)
+
+
+def vllm_engine_kwargs(model_config: ModelConfig, cfg: VLLMConfig) -> dict[str, Any]:
+    """Keyword arguments for `vllm.LLM(...)`; rejects `extra` keys that collide with managed ones."""
+    collisions = sorted(MANAGED_ENGINE_KWARGS & set(cfg.extra))
+    if collisions:
+        raise ValueError(
+            f"VLLMConfig.extra must not set managed engine arguments {collisions}; "
+            "set them through ModelConfig / VLLMConfig fields instead"
+        )
     spec = get_model_spec(model_config.key)
     if spec.synthetic and not model_config.local_path:
         raise ValueError(
@@ -56,7 +79,31 @@ def build_vllm_engine(model_config: ModelConfig, cfg: VLLMConfig):
     if cfg.max_model_len is not None:
         kwargs["max_model_len"] = cfg.max_model_len
     kwargs.update(cfg.extra)
+    return kwargs
+
+
+def build_vllm_engine(model_config: ModelConfig, cfg: VLLMConfig):
+    """Construct `vllm.LLM` with the GPU settings from the config."""
+    kwargs = vllm_engine_kwargs(model_config, cfg)
+    try:
+        from vllm import LLM
+    except ImportError as e:
+        raise ImportError("vLLM is not installed; install with `pip install -e .[gpu]` on a CUDA machine") from e
+    _default_to_spawn()
     return LLM(**kwargs)
+
+
+def _default_to_spawn() -> None:
+    """Make vLLM start its engine-core process with `spawn` unless the user chose a method.
+
+    vLLM forks by default, and a forked child cannot use CUDA once the parent has
+    touched the driver: HF router extraction in the same process, or even
+    `torch.cuda.is_available()` (which calls cuInit without marking torch as
+    initialized). Entry points must therefore be guarded by `if __name__ == "__main__"`.
+    """
+    import os
+
+    os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
 
 
 def _default_sampling_params_cls():

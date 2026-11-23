@@ -19,7 +19,7 @@ sampling_backend:
   vllm:
     tensor_parallel_size: 1
     gpu_memory_utilization: 0.6  # leaves room for a co-resident HF model
-    max_model_len: 4096
+    max_model_len: 4096           # = native max_position_embeddings of OLMoE-1B-7B (cannot go higher)
     enable_prefix_caching: false
     enforce_eager: false
     seed: 0

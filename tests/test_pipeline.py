@@ -53,7 +53,7 @@ def test_end_to_end_ids_are_consistent(cfg, prompts_file):
     assert len(pool) == len(greedy) == len(PROMPTS)
     for r in pool + greedy:
         assert r.prompt_ids_sha1 == tokenized[r.question_id].prompt_ids_sha1
-        assert r.provenance["model_source"] == "synthetic/tiny-olmoe"
+        assert r.provenance["model_source"] == "synthetic/tiny-olmoe-v2"
     assert all(len(r.samples) == 3 for r in pool) and all(len(r.samples) == 1 for r in greedy)
 
     resp = list(iter_traces(resp_dir))

@@ -1,102 +1,103 @@
 # moe-adaptive-sampling
 
 Router uncertainty as a signal for adaptive sampling in Mixture-of-Experts language models.
+Prompt-only router entropy `S(q)` decides, before generation, how many self-consistency
+samples a question gets.
 
-We test whether the normalized entropy of MoE router distributions on the **prompt only**
-predicts whether a model will answer a question incorrectly. If it does, it can set the number
-of self-consistency samples `k` before generation starts. See `proposal.pdf` for the
-motivation and `design.md` for milestones, data contracts, and the experimental protocol.
+| Document | Purpose |
+|----------|---------|
+| `proposal.pdf` | Research question, models, datasets, baselines, metrics |
+| `design.md` | Agreed design: data contracts, interfaces, protocol (source of truth) |
+| `PROGRESS.md` | Milestone status, next steps, decision log |
 
-## Status
+## Setup
 
-| Milestone | State |
-|-----------|-------|
-| M0 Design | done (`design.md` v2, reviewed) |
-| M1 Inference foundation | done: HF router extraction, HF/vLLM sampling, I/O, CLIs, CPU tests |
-| M2-M7 | interfaces only (`NotImplementedError` stubs) |
-
-## Install
+CPU development (tests use tiny random models):
 
 ```bash
-# CPU development (tests use tiny random models; no downloads)
 pip install -e ".[dev]"
-
-# GPU machine: install vLLM first (it pins torch/transformers), then this package
-pip install vllm
-pip install -e ".[gpu,dev]"
 ```
 
-## Models
+GPU: install vLLM first (it pins torch), choosing a build that matches the NVIDIA driver
+(`nvidia-smi` shows the highest supported CUDA version).
 
-| Key | HF checkpoint | Layers | Routed experts (E) | Top-k |
-|-----|---------------|--------|--------------------|-------|
-| `olmoe-1b-7b` (primary) | `allenai/OLMoE-1B-7B-0924-Instruct` | 16 | 64 | 8 |
-| `qwen1.5-moe-a2.7b` | `Qwen/Qwen1.5-MoE-A2.7B-Chat` | 24 | 60 (+ shared) | 4 |
-| `olmoe-1b-7b-base`, `qwen1.5-moe-a2.7b-base` | base checkpoints | | | |
-| `tiny-olmoe`, `tiny-qwen2-moe` | synthetic, random weights, built in memory | 2 / 3 | 8 / 6 | 2 |
+```bash
+# Verified recipe (L4, driver 560 / CUDA 12.6): torch 2.7.1+cu126, transformers 4.57.6
+pip install "vllm==0.10.1.1" "transformers>=4.56,<5" && pip install -e ".[gpu,dev]"
 
-Device and dtype are set in the config (`device: auto|cuda|cpu|mps`, `dtype: auto|bfloat16|...`).
-`auto` uses CUDA + bf16 when available. Pin `revision` to a commit SHA before M3.
+# Generic, unpinned: latest vLLM; recent wheels ship torch for CUDA 13 (driver >= 580)
+pip install vllm && pip install -e ".[gpu,dev]"
+```
 
 ## Pipeline
 
-Every stage reads token ids from one persisted `tokenized_prompts.jsonl`, so router traces and
-samples use identical prompts. Each stage writes an immutable manifest and refuses to overwrite
-existing artifacts unless you pass `--overwrite`.
+All stages read token ids from one `tokenized_prompts.jsonl`, so router traces and samples
+condition on identical prompts. `--overwrite` is required to replace existing artifacts.
 
 ```bash
-CFG=configs/experiments/tiny_cpu_smoke.yaml   # GPU: configs/experiments/olmoe_gsm8k.yaml
-
-# 0. Tokenize formatted prompts once (JSONL of {question_id, prompt, metadata})
-python scripts/tokenize_prompts.py --config $CFG --prompts examples/toy_prompts.jsonl
-
-# 1. Router logits from a prefill-only HF forward pass (+ optional LM stats)
-python scripts/extract_router_traces.py --config $CFG
-
-# 2. Sample pool (n=20 in GPU configs) and greedy answers (vLLM on GPU, HF on CPU)
-python scripts/generate_samples.py --config $CFG --which pool
-python scripts/generate_samples.py --config $CFG --which greedy
-
-# 3. (Ablation 5) router logits over prompt + each generated response
+CFG=configs/experiments/tiny_cpu_smoke.yaml       # GPU: configs/experiments/olmoe_gsm8k.yaml
+python scripts/tokenize_prompts.py      --config $CFG --prompts examples/toy_prompts.jsonl
+python scripts/extract_router_traces.py --config $CFG                       # HF prefill
+python scripts/generate_samples.py      --config $CFG --which pool          # vLLM (GPU) / HF (CPU)
+python scripts/generate_samples.py      --config $CFG --which greedy
 python scripts/extract_router_traces.py --config $CFG --responses runs/tiny-cpu-smoke/samples/pool.jsonl
 ```
-
-Outputs (see `design.md` section 4 for the schemas):
 
 ```text
 runs/<run>/
   tokenized_prompts.jsonl (+ .manifest.json)
-  router_traces/            index.jsonl + ragged safetensors shards, raw logits [L_moe, T, E]
-  router_traces_response/   same, kind="prompt_response"
-  samples/pool.jsonl, samples/greedy.jsonl (+ manifests)
+  router_traces/            ragged safetensors shards, raw router logits [L_moe, T, E] + manifest
+  router_traces_response/   same for prompt + response sequences
+  samples/{pool,greedy}.jsonl (+ .manifest.json)
 ```
 
-Loading traces:
-
-```python
-from moe_adaptive_sampling.io import iter_traces, load_trace
-
-for trace in iter_traces("runs/tiny-cpu-smoke/router_traces"):
-    probs = trace.router_logits.float().softmax(-1)   # [L_moe, T, E]
-```
-
-## Layout
+## Code structure
 
 ```text
 src/moe_adaptive_sampling/
-  config.py, types.py, keys.py, io.py   configs, data contracts, artifact keys, I/O
-  models/        registry, device/dtype, HF loading, tiny synthetic models
-  inference/     tokenize, HFRouterExtractor, sampling backends (hf, vllm), pipeline
-  data/ prompting/ answers/ uncertainty/ policies/ baselines/ simulation/ evaluation/
-                 downstream interfaces (M2-M6), not implemented yet
-scripts/         CLI entry points
-configs/         model and experiment YAML
-tests/           CPU-only tests (pytest)
+  config.py        dataclass configs, strict YAML loading
+  types.py         data contracts: PromptRecord, TokenizedPrompt, RouterTrace,
+                   SampleRecord, GenerationResult, downstream records
+  keys.py          question_id / sample_key / trace_key builders, ids_sha1, stable_seed
+  io.py            JSONL, manifests, ragged trace shards (TraceShardWriter, iter_traces)
+  models/          registry (real + tiny models), device/dtype, HF loading, tiny models
+  inference/       tokenize, HFRouterExtractor, sampling/{hf,vllm} backends, pipeline
+  data/ prompting/ answers/            M2   (interfaces only)
+  uncertainty/                         M4   (interfaces only): S(q), LM baseline
+  policies/ baselines/ simulation/     M5   (interfaces only)
+  evaluation/                          M3-M6 (interfaces only): metrics, latency, validation
+scripts/           CLI entry points (thin wrappers over moe_adaptive_sampling.cli)
+configs/           models/*.yaml, experiments/*.yaml
+tests/             CPU tests on tiny models; tests/test_gpu.py needs CUDA + vLLM
 ```
+
+## Building on the inference layer
+
+Interfaces and signatures are defined in `design.md` sections 4-5; stubs raise
+`NotImplementedError`. Rules for new modules:
+
+- **Read artifacts through the verified loaders** in `inference/pipeline.py`:
+  `load_tokenized_prompts_verified`, `load_generation_results_verified`, `verify_trace_dir`,
+  then `io.iter_traces` / `io.load_trace`. They check model identity and file digests.
+- **Never re-tokenize.** Use `TokenizedPrompt.prompt_token_ids`; compare prompts by
+  `prompt_ids_sha1`.
+- **Build keys with `keys.py`**: `make_sample_key(qid, "pool"|"greedy", i)`,
+  `make_trace_key(qid, "prompt"|"prompt_response", sample_key)`. Grades are keyed by
+  `sample_key`.
+- **Router logits are raw**: `trace.router_logits` is `[L_moe, T, E]` over all routed
+  experts, decoder layer ids in `trace.moe_layer_indices`, prompt tokens are
+  `[0, trace.prompt_len)`. Apply softmax and entropy downstream (`uncertainty/`).
+- **Write stage outputs with a manifest** (see `pipeline.py`): stage to a temp location,
+  record input digests from the bytes you parsed, publish atomically.
+- **Model entry points** are registry keys (`olmoe-1b-7b`, `qwen1.5-moe-a2.7b`, base
+  variants, `tiny-olmoe`, `tiny-qwen2-moe`); device and dtype come from `ModelConfig`.
+- Scripts that start a vLLM engine need an `if __name__ == "__main__":` guard (engines use
+  `spawn`).
+- Code, comments and docs are in English.
 
 ## Tests
 
 ```bash
-pytest            # CPU, ~1s; the real vLLM test is skipped without CUDA + vLLM
-pytest -m gpu     # on a GPU machine: real vLLM smoke test (first step of M3)
+pytest -m "not gpu"   # CPU, about 15 s
+pytest -m gpu         # CUDA + vLLM: real engine, HF on CUDA, end-to-end pipeline
 ```
