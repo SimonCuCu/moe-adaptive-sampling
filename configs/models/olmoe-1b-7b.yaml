@@ -1,0 +1,8 @@
+# Primary model from the proposal (single GPU).
+key: olmoe-1b-7b                 # allenai/OLMoE-1B-7B-0924-Instruct; 16 layers, 64 experts, top-8
+revision: null                   # TODO(M3): pin to a commit SHA before bulk generation
+device: auto                     # CUDA + bf16 when available
+dtype: auto
+device_map: null
+attn_implementation: null        # e.g. sdpa / flash_attention_2 on GPU
+trust_remote_code: false

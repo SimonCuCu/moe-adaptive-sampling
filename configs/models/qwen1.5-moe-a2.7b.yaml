@@ -1,0 +1,8 @@
+# Second model from the proposal.
+key: qwen1.5-moe-a2.7b           # Qwen/Qwen1.5-MoE-A2.7B-Chat; 24 layers, 60 routed experts, top-4
+revision: null                   # TODO(M3): pin to a commit SHA before bulk generation
+device: auto
+dtype: auto
+device_map: null
+attn_implementation: null
+trust_remote_code: false

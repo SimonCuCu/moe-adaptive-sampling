@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+# Run artifacts (router traces, sample pools) are large and regenerated from configs.
+runs/
+artifacts/

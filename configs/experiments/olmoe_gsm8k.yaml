@@ -1,0 +1,38 @@
+# GPU run for OLMoE-1B-7B on GSM8K (M3). Prompts come from the M2 prompting module.
+run_dir: runs/olmoe-1b-7b/gsm8k
+model:
+  key: olmoe-1b-7b
+  revision: null                 # TODO(M3): pin commit SHA
+  device: cuda
+  dtype: bfloat16
+tokenize:
+  apply_chat_template: true
+  add_special_tokens: false
+router:
+  batch_size: 8
+  lm_stats: true                 # required before freezing traces (design D6)
+  lm_stats_chunk_size: 256
+  storage_dtype: float16
+  shard_size: 256
+sampling_backend:
+  backend: vllm
+  vllm:
+    tensor_parallel_size: 1
+    gpu_memory_utilization: 0.6  # leaves room for a co-resident HF model
+    max_model_len: 4096
+    enable_prefix_caching: false
+    enforce_eager: false
+    seed: 0
+pool:
+  n: 20
+  temperature: 0.7
+  top_p: 0.95
+  top_k: 0
+  max_tokens: 512
+  seed: 1234
+greedy:
+  n: 1
+  temperature: 0.0
+  max_tokens: 512
+  seed: null
+chunk_size: 256

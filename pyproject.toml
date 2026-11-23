@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moe-adaptive-sampling"
+version = "0.1.0"
+description = "Router uncertainty as a signal for adaptive sampling in MoE language models."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.3",
+    # `dtype=` in from_pretrained and `output_router_logits` on the base MoE model.
+    "transformers>=4.56",
+    "tokenizers>=0.20",
+    "safetensors>=0.4",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# vLLM pins its own torch/transformers versions; install it first on GPU machines.
+gpu = ["vllm>=0.10"]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "gpu: requires a CUDA GPU and vLLM (skipped otherwise)",
+]
