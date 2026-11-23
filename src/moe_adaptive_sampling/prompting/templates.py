@@ -28,9 +28,21 @@ class ChatCoTTemplate(PromptTemplate):
 
     name = "chat_cot"
     version = "0"
+    instruction = "Please reason step by step, and put your final answer within \\boxed{}."
 
     def build(self, question: Question) -> PromptRecord:
-        raise NotImplementedError("M2: chat CoT template")
+        prompt = f"{question.question}\n{self.instruction}"
+        return PromptRecord(
+            question_id=question.question_id,
+            prompt=prompt,
+            metadata={
+                "template": {"name": self.name, "version": self.version},
+                # The question is the first part of the prompt.
+                "question_span": [0, len(question.question)],
+                "dataset": question.dataset,
+                "split": question.split,
+            },
+        )
 
 
 class FewShotCoTTemplate(PromptTemplate):
@@ -47,4 +59,4 @@ class FewShotCoTTemplate(PromptTemplate):
 
 
 def build_prompts(questions: Sequence[Question], template: PromptTemplate) -> list[PromptRecord]:
-    raise NotImplementedError("M2: prompt building")
+    return [template.build(q) for q in questions]

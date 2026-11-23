@@ -20,6 +20,8 @@ dependencies = [
 [project.optional-dependencies]
 # vLLM pins its own torch/transformers versions; install it first on GPU machines.
 gpu = ["vllm>=0.10"]
+# Dataset loaders (GSM8K, MATH-500).
+data = ["datasets>=2.18"]
 dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]

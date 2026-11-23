@@ -192,6 +192,8 @@ class GradedSample(_JsonRecord):
     sample_key: str
     extracted_answer: str | None
     is_correct: bool
+    # Length of the sample in tokens, copied from SampleRecord so the simulator can count cost.
+    num_tokens: int = 0
 
 
 @dataclass

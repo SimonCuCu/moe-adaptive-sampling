@@ -52,3 +52,180 @@ def sample_main(argv=None) -> None:
         cfg.sampling_backend.backend = args.backend
     out = pipeline.run_sampling(cfg, which=args.which, overwrite=args.overwrite)
     print(json.dumps({"samples": str(out)}))
+
+
+def prepare_main(argv=None) -> None:
+    p = argparse.ArgumentParser(description="Load datasets and write questions.jsonl + prompts.jsonl.")
+    p.add_argument("--datasets", nargs="+", default=["gsm8k", "math500"])
+    p.add_argument("--out-dir", required=True, help="folder for questions.jsonl and prompts.jsonl")
+    p.add_argument("--calibration-fraction", type=float, default=0.2)
+    p.add_argument("--limit", type=int, default=None, help="only the first N questions per dataset (for quick tests)")
+    p.add_argument("--overwrite", action="store_true", help="replace existing files")
+    args = p.parse_args(argv)
+
+    import dataclasses
+    from pathlib import Path
+
+    from .data import assign_split, load_dataset_questions
+    from .io import ensure_writable, write_jsonl
+    from .prompting import ChatCoTTemplate, build_prompts
+
+    out_dir = Path(args.out_dir)
+    questions_path, prompts_path = out_dir / "questions.jsonl", out_dir / "prompts.jsonl"
+    ensure_writable(questions_path, args.overwrite)
+    ensure_writable(prompts_path, args.overwrite)
+
+    questions = []
+    for name in args.datasets:
+        questions += load_dataset_questions(name)[: args.limit]
+    for q in questions:
+        q.split = assign_split(q.question_id, args.calibration_fraction)
+
+    write_jsonl(questions_path, [dataclasses.asdict(q) for q in questions])
+    write_jsonl(prompts_path, build_prompts(questions, ChatCoTTemplate()))
+    print(json.dumps({"questions": str(questions_path), "prompts": str(prompts_path), "num_questions": len(questions)}))
+
+
+def score_main(argv=None) -> None:
+    p = _base_parser("Compute S(q) scores (and ppl) from the saved router traces -> scores/router_scores.jsonl.")
+    p.add_argument("--skip-leading-tokens", type=int, default=0, help="ignore the first N tokens (chat-template prefix)")
+    args = p.parse_args(argv)
+
+    import math
+    from pathlib import Path
+
+    from .io import ensure_writable, iter_traces, write_jsonl
+    from .types import ScoredQuestion
+    from .uncertainty import LMScoreConfig, RouterScoreConfig, lm_uncertainty_score, router_uncertainty_score
+
+    cfg = _load(args)
+    trace_dir = Path(cfg.run_dir) / pipeline.PROMPT_TRACE_DIR
+    pipeline.verify_trace_dir(trace_dir, cfg)  # refuses missing, edited or stale traces
+    out_path = Path(cfg.run_dir) / "scores" / "router_scores.jsonl"
+    ensure_writable(out_path, args.overwrite)
+
+    skip = args.skip_leading_tokens
+    rows = []
+    for t in iter_traces(trace_dir):
+        scores = {
+            "S": router_uncertainty_score(t, RouterScoreConfig(skip_leading_tokens=skip)),
+            "S_max": router_uncertainty_score(t, RouterScoreConfig(token_aggregation="max", skip_leading_tokens=skip)),
+        }
+        for layer in t.moe_layer_indices:
+            scores[f"S_layer_{layer}"] = router_uncertainty_score(
+                t, RouterScoreConfig(layers=[layer], skip_leading_tokens=skip)
+            )
+        if t.lm_token_logprobs is not None:
+            scores["ppl"] = math.exp(lm_uncertainty_score(t, LMScoreConfig(skip_leading_tokens=skip)))
+        rows.append(ScoredQuestion(t.question_id, scores))
+
+    write_jsonl(out_path, rows)
+    print(json.dumps({"router_scores": str(out_path), "num_questions": len(rows)}))
+
+
+def results_main(argv=None) -> None:
+    p = _base_parser("Grade the samples, run every method on the test split, print the table, save results.")
+    p.add_argument("--questions", required=True, help="questions.jsonl from prepare_questions.py")
+    p.add_argument("--k", type=int, default=10, help="how many samples a 'hard' question gets")
+    p.add_argument("--budgets", type=float, nargs="+", default=[1.5, 2, 3, 5], help="average samples per question")
+    args = p.parse_args(argv)
+
+    from pathlib import Path
+
+    from .answers import grade_samples
+    from .data import Question
+    from .evaluation import accuracy, auroc, average_tokens, mean_rounds
+    from .io import ensure_writable, read_jsonl
+    from .keys import parse_sample_key
+    from .policies import TargetAvgSamples, calibrate_threshold
+    from .simulation import MethodSpec, simulate
+    from .types import ScoredQuestion
+
+    cfg = _load(args)
+    run_dir = Path(cfg.run_dir)
+    out_dir = run_dir / "results"
+    ensure_writable(out_dir / "results.json", args.overwrite)
+
+    # 1. load and grade (sample files are checked against their manifests)
+    questions = {q["question_id"]: Question(**q) for q in read_jsonl(args.questions)}
+    graded_pool = grade_samples(pipeline.load_generation_results(cfg, run_dir / "samples" / "pool.jsonl"), list(questions.values()))
+    graded_greedy = grade_samples(pipeline.load_generation_results(cfg, run_dir / "samples" / "greedy.jsonl"), list(questions.values()))
+    scores = {r.question_id: r.scores for r in read_jsonl(run_dir / "scores" / "router_scores.jsonl", ScoredQuestion)}
+
+    # 2. split: fixed per question by assign_split in prepare_questions.py
+    cal = [q for q in scores if questions[q].split == "calibration"]
+    test = [q for q in scores if questions[q].split == "test"]
+    test_set = set(test)
+    pool_test = [g for g in graded_pool if parse_sample_key(g.sample_key)[0] in test_set]
+    greedy_test = [g for g in graded_greedy if parse_sample_key(g.sample_key)[0] in test_set]
+    print(f"{len(scores)} scored questions: {len(cal)} calibration, {len(test)} test\n")
+
+    # 3. does the score predict hardness? (wrong = greedy answer was wrong)
+    greedy_right = {parse_sample_key(g.sample_key)[0]: g.is_correct for g in graded_greedy}
+    wrong = [not greedy_right[q] for q in test]
+    names = [n for n in ["S", "S_max", "ppl"] if n in scores[test[0]]]
+    auroc_table = {n: auroc([scores[q][n] for q in test], wrong) for n in names}
+    print("AUROC vs greedy-wrong (0.5 = useless, 1.0 = perfect)")
+    for n, a in auroc_table.items():
+        print(f"  {n:6s} {a:.3f}")
+    layers = sorted((k for k in scores[test[0]] if k.startswith("S_layer_")), key=lambda k: int(k.rsplit("_", 1)[1]))
+    per_layer = {k: auroc([scores[q][k] for q in test], wrong) for k in layers}
+    print("  per layer: " + " ".join(f"{a:.2f}" for a in per_layer.values()))
+    by_level: dict = {}
+    for q in test:
+        level = questions[q].metadata.get("level")
+        if level is not None:
+            by_level.setdefault(level, []).append(scores[q]["S"])
+    if by_level:
+        print("  mean S by MATH level: " + "  ".join(f"L{lv}={sum(v) / len(v):.3f}" for lv, v in sorted(by_level.items())))
+
+    # 4. baselines, 5. gated methods (same gate, different score; tau picked on calibration only)
+    methods = [MethodSpec("greedy", "single", {"source": "greedy"}), MethodSpec("1 sample", "single")]
+    methods += [MethodSpec(f"fixed SC k={k}", "fixed_sc", {"k": k}) for k in [3, 5, 10, 20]]
+    methods += [MethodSpec("Adaptive-Consistency", "adaptive_consistency"), MethodSpec("ESC", "esc")]
+    for n in names:
+        for b in args.budgets:
+            tau = calibrate_threshold([scores[q][n] for q in cal], [False] * len(cal), TargetAvgSamples(avg_k=b, k=args.k))
+            methods.append(MethodSpec(f"gate {n} @{b}", "router_threshold", {"tau": tau, "k": args.k}))
+    for b in args.budgets:
+        methods.append(MethodSpec(f"random @{b}", "random", {"k": args.k, "mean_k": b}))
+
+    test_scores = {q: scores[q] for q in test}
+    table = {}
+    for m in methods:
+        s = {q: v[m.name.split()[1]] for q, v in test_scores.items()} if m.kind == "router_threshold" else None
+        r = simulate(m, pool_test, scores=s, graded_greedy=greedy_test)
+        table[m.name] = {"accuracy": accuracy(r), "tokens": average_tokens(r), "rounds": mean_rounds(r)}
+
+    # 6. print and save
+    print(f"\n{'method':26s} {'acc':>6s} {'tokens':>8s} {'rounds':>7s}")
+    for name, m in table.items():
+        print(f"{name:26s} {m['accuracy']:6.3f} {m['tokens']:8.0f} {m['rounds']:7.2f}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with open(out_dir / "results.json", "w") as f:
+        json.dump({"table": table, "auroc": auroc_table, "auroc_per_layer": per_layer, "k": args.k}, f, indent=2)
+    print(f"\nsaved {out_dir / 'results.json'}")
+
+    # accuracy vs tokens plot (skipped if matplotlib is missing)
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return
+    plt.figure(figsize=(7, 5))
+    for n in names + ["random"]:
+        pts = [table[f"gate {n} @{b}" if n != "random" else f"random @{b}"] for b in args.budgets]
+        plt.plot([t["tokens"] for t in pts], [t["accuracy"] for t in pts], "o-", label=f"gate {n}" if n != "random" else "random")
+    fixed = [table[k] for k in ["1 sample"] + [f"fixed SC k={k}" for k in [3, 5, 10, 20]]]
+    plt.plot([t["tokens"] for t in fixed], [t["accuracy"] for t in fixed], "k--s", label="fixed SC")
+    for n in ["Adaptive-Consistency", "ESC", "greedy"]:
+        plt.scatter(table[n]["tokens"], table[n]["accuracy"], marker="*", s=120, label=n)
+    plt.xlabel("average tokens per question")
+    plt.ylabel("accuracy")
+    plt.legend(fontsize=8)
+    plt.grid(alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(out_dir / "accuracy_vs_cost.png", dpi=150)
+    print(f"saved {out_dir / 'accuracy_vs_cost.png'}")

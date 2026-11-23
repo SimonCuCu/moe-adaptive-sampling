@@ -24,7 +24,7 @@ class ThresholdPolicy(Policy):
         self.k = k
 
     def decide(self, score: float) -> int:
-        raise NotImplementedError("M5: binary threshold policy")
+        return self.k if score > self.tau else 1
 
 
 class MultiLevelPolicy(Policy):
