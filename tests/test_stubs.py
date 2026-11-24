@@ -9,7 +9,6 @@ CALLS = [
     lambda: prompting.FewShotCoTTemplate().build(data.Question("q", "gsm8k", "?", "1")),
     lambda: policies.MultiLevelPolicy([0.3, 0.6], [1, 5, 10]).decide(0.7),
     lambda: evaluation.latency_summary([]),
-    lambda: evaluation.validate_artifacts("runs/x"),
 ]
 
 

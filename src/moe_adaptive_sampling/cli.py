@@ -229,3 +229,25 @@ def results_main(argv=None) -> None:
     plt.tight_layout()
     plt.savefig(out_dir / "accuracy_vs_cost.png", dpi=150)
     print(f"saved {out_dir / 'accuracy_vs_cost.png'}")
+
+
+def validate_main(argv=None) -> None:
+    p = argparse.ArgumentParser(description="Check a finished run folder before analysis (the M3 gate).")
+    p.add_argument("--run-dir", required=True, help="the run folder, e.g. runs/olmoe-1b-7b/gsm8k")
+    p.add_argument("--pool-size", type=int, default=20, help="pool samples expected per question")
+    p.add_argument("--questions", default=None, help="questions.jsonl; also checks that no question is missing")
+    p.add_argument("--no-lm-stats", action="store_true", help="do not require LM stats in the traces")
+    p.add_argument("--skip-tensors", action="store_true", help="skip reading every trace (fast: hashes and counts only)")
+    args = p.parse_args(argv)
+
+    from .evaluation import validate_artifacts
+
+    report = validate_artifacts(
+        args.run_dir,
+        pool_size=args.pool_size,
+        require_lm_stats=not args.no_lm_stats,
+        questions_path=args.questions,
+        check_tensors=not args.skip_tensors,
+    )
+    print(report.summary())
+    raise SystemExit(0 if report.ok else 1)

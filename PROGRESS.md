@@ -144,10 +144,12 @@ Open:
         question intact; record the template change in the manifest).
 - [ ] Pilot on the target GPU: about 10 real OLMoE questions through the existing CLIs
       (tokenize, extract, pool, greedy).
-- [ ] Implement `evaluation.validate_artifacts` (M3 artifact owner) on top of the verified
-      readers: complete question set, one finite full-E trace with aligned LM stats per
-      question, 20 pool + 1 greedy samples, matching identities. Run it on the pilot and on
-      the full run.
+- [x] Implement `evaluation.validate_artifacts` (uncommitted): complete question set, one
+      finite full-E trace with aligned LM stats per question, 20 pool + 1 greedy samples,
+      matching identities; reports every problem, never raises. CLI:
+      `python scripts/validate_artifacts.py --run-dir <run> --questions <questions.jsonl>`
+      (`--pool-size` for non-default runs, `--skip-tensors` for a fast check).
+- [ ] Run `validate_artifacts` on the pilot and on the full run.
 
 ## Owned by later milestones
 
