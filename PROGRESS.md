@@ -69,7 +69,7 @@ Done:
 - [x] `prompting.ChatCoTTemplate` (asks for `\boxed{}`) and `build_prompts` (`152a3f7`; new)
 - [x] `answers.extract_answer`: last `\boxed{...}`, nested braces kept (`152a3f7`; adapted
       from `utils.extract_answer`, which read `Final answer:`)
-- [x] Answer-phrase fallback in `answers.extract_answer` (uncommitted): only when there is no
+- [x] Answer-phrase fallback in `answers.extract_answer` (`2cb0136`): only when there is no
       complete `\boxed{}`, take the answer after the last "The [final] answer is" / "The final
       answer:" (GSM8K: the stated number, the result after the last "=" of a calculation, none for a bare calculation). Same rule for pool, greedy and every
       method. On the L4 pilot (25 questions each, pool n=20): missing answers GSM8K 17.0% ->
@@ -170,7 +170,7 @@ Open:
       memory warning is attached to the pool / greedy stage even when it fails to start.
       `--overwrite --no-response-traces` is refused while old response traces exist (use a
       fresh `--out-dir`). CPU dry run with the tiny model passes.
-- [x] Pilot on one L4 (2026-12-05, uncommitted; artifacts in `runs/pilot/`, not in
+- [x] Pilot on one L4 (2026-12-05, `2cb0136`; artifacts in `runs/pilot/`, not in
       git): `python scripts/run_pilot.py` on g2-standard-12 (1 x L4 23,034 MiB, 12 vCPU,
       47 GB RAM, 97 GB disk), 25 questions each of GSM8K and MATH-500, both runs `ok`, about
       15 min in total. First run of the real OLMoE through this code on a GPU.
