@@ -143,13 +143,13 @@ Open:
       - Kept as alternatives if prompts still overflow at the native limit:
         drop the question (report how many) or truncate few-shot exemplars (keep the
         question intact; record the template change in the manifest).
-- [x] Generation configs for one L4 (uncommitted): `gpu_memory_utilization` 0.9 in
+- [x] Generation configs for one L4 (`72625ac`): `gpu_memory_utilization` 0.9 in
       `olmoe_gsm8k.yaml` (was 0.6, which left no KV-cache room next to the ~12.9 GiB of
       OLMoE weights); new `olmoe_math500.yaml` with `max_tokens` 1024 (design 7.1).
       0.9 is a pilot candidate: the fit on an L4 is not verified on a GPU yet. vLLM 0.10.1.1
       (V1 worker) refuses to start unless free GPU memory >= 0.9 x total, so nothing else may
       hold the card; the pilot logs the free memory at each stage start and warns.
-- [x] One-command pilot (uncommitted): `python scripts/run_pilot.py` (`pilot.py`,
+- [x] One-command pilot (`72625ac`): `python scripts/run_pilot.py` (`pilot.py`,
       `tests/test_pilot.py`). Runs prepare, a data check (positive `--limit`, paired ids,
       no more questions than `--limit`, before any GPU work), tokenize, prompt traces, pool,
       greedy, greedy response traces, validate and score on the first 25 questions of GSM8K
