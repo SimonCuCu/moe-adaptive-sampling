@@ -17,6 +17,13 @@ def _base_parser(description: str) -> argparse.ArgumentParser:
     return p
 
 
+def _positive_int(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value}")
+    return n
+
+
 def _load(args):
     overrides = {"run_dir": args.run_dir} if args.run_dir else None
     return load_experiment_config(args.config, overrides)
@@ -59,7 +66,7 @@ def prepare_main(argv=None) -> None:
     p.add_argument("--datasets", nargs="+", default=["gsm8k", "math500"])
     p.add_argument("--out-dir", required=True, help="folder for questions.jsonl and prompts.jsonl")
     p.add_argument("--calibration-fraction", type=float, default=0.2)
-    p.add_argument("--limit", type=int, default=None, help="only the first N questions per dataset (for quick tests)")
+    p.add_argument("--limit", type=_positive_int, default=None, help="only the first N questions per dataset (for quick tests)")
     p.add_argument("--overwrite", action="store_true", help="replace existing files")
     args = p.parse_args(argv)
 
@@ -251,3 +258,54 @@ def validate_main(argv=None) -> None:
     )
     print(report.summary())
     raise SystemExit(0 if report.ok else 1)
+
+
+def pilot_main(argv=None) -> None:
+    p = argparse.ArgumentParser(
+        description="GPU pilot before M3 bulk generation: run every stage on the first N questions "
+        "of each dataset, measure time / GPU memory / host RAM / disk, and extrapolate to the full run."
+    )
+    p.add_argument(
+        "--runs",
+        nargs="+",
+        default=["gsm8k=configs/experiments/olmoe_gsm8k.yaml", "math500=configs/experiments/olmoe_math500.yaml"],
+        help="dataset=experiment_config pairs (default: OLMoE on GSM8K and MATH-500)",
+    )
+    p.add_argument("--limit", type=_positive_int, default=25, help="questions per dataset (default 25)")
+    p.add_argument("--out-dir", default="runs/pilot/olmoe-1b-7b", help="folder for pilot data, runs, logs and the report")
+    p.add_argument("--backend", choices=["vllm", "hf"], default=None, help="override sampling_backend.backend (hf: CPU dry run)")
+    p.add_argument("--no-response-traces", action="store_true", help="skip prompt+response traces of the greedy answers")
+    p.add_argument(
+        "--skip-leading-tokens", type=int, default=6, help="chat-template prefix ignored by S(q) (6 for OLMoE-Instruct, 14 for Qwen1.5-MoE-Chat)"
+    )
+    p.add_argument("--sample-interval", type=float, default=1.0, help="seconds between GPU / RAM samples")
+    p.add_argument("--overwrite", action="store_true", help="re-prepare the data and replace existing pilot artifacts")
+    p.add_argument(
+        "--no-install-size", action="store_true", help="skip sizing the Python environment and the HF cache (slow on big installs)"
+    )
+    args = p.parse_args(argv)
+
+    from .pilot import render_markdown, run_pilot
+
+    runs = []
+    for item in args.runs:
+        dataset, sep, config = item.partition("=")
+        if not sep or not dataset or not config:
+            p.error(f"--runs entries look like dataset=config.yaml, got {item!r}")
+        runs.append((dataset, config))
+    report = run_pilot(
+        runs,
+        args.out_dir,
+        limit=args.limit,
+        overwrite=args.overwrite,
+        backend=args.backend,
+        response_traces=not args.no_response_traces,
+        skip_leading_tokens=args.skip_leading_tokens,
+        interval=args.sample_interval,
+        measure_install=not args.no_install_size,
+    )
+    print(render_markdown(report))
+    print(f"[pilot] report: {args.out_dir}/pilot_report.md (and .json)")
+    if not report["ok"]:
+        bad = {d: r["status"] for d, r in report["runs"].items() if r["status"] != "ok"}
+        raise SystemExit(f"[pilot] not every run is ok: {bad}")

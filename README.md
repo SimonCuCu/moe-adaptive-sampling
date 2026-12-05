@@ -23,10 +23,10 @@ GPU: install vLLM first (it pins torch), choosing a build that matches the NVIDI
 
 ```bash
 # Verified recipe (L4, driver 560 / CUDA 12.6): torch 2.7.1+cu126, transformers 4.57.6
-pip install "vllm==0.10.1.1" "transformers>=4.56,<5" && pip install -e ".[gpu,dev]"
+pip install "vllm==0.10.1.1" "transformers>=4.56,<5" && pip install -e ".[gpu,data,dev]"
 
 # Generic, unpinned: latest vLLM; recent wheels ship torch for CUDA 13 (driver >= 580)
-pip install vllm && pip install -e ".[gpu,dev]"
+pip install vllm && pip install -e ".[gpu,data,dev]"
 ```
 
 ## Pipeline
@@ -51,6 +51,36 @@ runs/<run>/
   samples/{pool,greedy}.jsonl (+ .manifest.json)
 ```
 
+## GPU pilot (one L4)
+
+Before bulk generation, run every stage on the first 25 questions of GSM8K and MATH-500
+with the bulk-run configs (`configs/experiments/olmoe_{gsm8k,math500}.yaml`; only the run
+folder changes), then read the report:
+
+```bash
+python scripts/run_pilot.py                      # OLMoE on GSM8K + MATH-500, 25 questions each
+cat runs/pilot/olmoe-1b-7b/pilot_report.md
+```
+
+Each stage (prepare, tokenize, prompt traces, pool, greedy, greedy response traces,
+validate, score) runs in its own process, as in bulk generation: HF extraction and vLLM
+sampling never share the GPU, which should let one L4 (24 GB) hold OLMoE (not yet verified
+on a GPU). The input is checked before any GPU work: cached pilot data with more questions
+than `--limit` is refused. The report lists per-stage wall time, GPU memory at start and
+peak, host-RAM peak, truncation, missing `\boxed{}` answers, accuracy, artifact sizes, disk
+before and after, and a low-high time range and disk extrapolated to the full datasets
+(1,319 + 500 questions) under the linear assumption stated in the report. Each dataset ends
+`ok`, `invalid`, `failed` or `summary_error`; estimates are withheld and the script exits
+non-zero unless all are `ok`. Logs go to `runs/pilot/olmoe-1b-7b/logs/`. Options:
+`--limit`, `--runs dataset=config ...`, `--overwrite`, `--no-install-size`,
+`--no-response-traces` (with `--overwrite`, only on a fresh `--out-dir`); `--backend hf`
+with a tiny config is a CPU dry run.
+
+The generation configs give vLLM `gpu_memory_utilization: 0.9`. vLLM 0.10.1.1 refuses to
+start unless that share of the GPU is free, so stop anything else using the card first.
+Suggested machine (not yet tried): GCP g2-standard-12 (1 x L4, 12 vCPU, 48 GB RAM), 100 GB
+pd-balanced disk.
+
 ## Code structure
 
 ```text
@@ -62,10 +92,11 @@ src/moe_adaptive_sampling/
   io.py            JSONL, manifests, ragged trace shards (TraceShardWriter, iter_traces)
   models/          registry (real + tiny models), device/dtype, HF loading, tiny models
   inference/       tokenize, HFRouterExtractor, sampling/{hf,vllm} backends, pipeline
-  data/ prompting/ answers/            M2   (interfaces only)
-  uncertainty/                         M4   (interfaces only): S(q), LM baseline
-  policies/ baselines/ simulation/     M5   (interfaces only)
-  evaluation/                          M3-M6 (interfaces only): metrics, latency, validation
+  data/ prompting/ answers/            M2: GSM8K / MATH-500 loaders, split, chat CoT, grading
+  uncertainty/                         M4: normalized entropy, S(q), LM baseline
+  policies/ baselines/ simulation/     M5: threshold policy, calibration, baselines, simulator
+  evaluation/                          metrics, AUROC, validate_artifacts; latency (M6) not yet
+  pilot.py         one-command GPU pilot (scripts/run_pilot.py)
 scripts/           CLI entry points (thin wrappers over moe_adaptive_sampling.cli)
 configs/           models/*.yaml, experiments/*.yaml
 tests/             CPU tests on tiny models; tests/test_gpu.py needs CUDA + vLLM

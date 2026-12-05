@@ -1,6 +1,6 @@
 # Design: Router Uncertainty as a Signal for Adaptive Sampling in MoE LMs
 
-Status: v2 (revised after Codex review of v1)
+Status: v2 (revised after Codex review of v1); compute update 2026-12-05 (sections 7.1, 10)
 Source: `proposal.pdf`
 
 ## 1. Goal
@@ -258,6 +258,12 @@ validate_artifacts(run_dir) -> ValidationReport        # M3 gate
 - Pool: `n=20`, `temperature=0.7`, `top_p=0.95` (configurable), `max_tokens` per dataset
   (GSM8K 512, MATH 1024), fixed seed per question.
 - Greedy: separate run, `temperature=0`, `n=1`, `source="greedy"`.
+- Bulk generation runs HF extraction and vLLM sampling as separate processes, so only one
+  copy of the model is on the GPU at a time and vLLM gets `gpu_memory_utilization` 0.9.
+  One L4 (24 GB) should hold OLMoE this way (to be verified by the pilot). HF and vLLM
+  share a GPU only in the latency runs (7.4). A pilot on 25 questions per dataset with the
+  bulk configs (`scripts/run_pilot.py`) measures fit, time and disk before the full run;
+  its time extrapolation is a range under a stated linear assumption, not a guarantee.
 
 ### 7.2 Simulation
 
@@ -353,3 +359,7 @@ validate_artifacts(run_dir) -> ValidationReport        # M3 gate
 5. **Few-shot exemplars dominate prompt tokens** and could wash out the question signal.
    Mitigation: also compute `S(q)` over question tokens only, using span metadata from
    the prompt builder (M2/M4).
+6. **GPU budget** (2026-12-05). One L4 (24 GB) is available, at most 40 GB, no 80 GB.
+   OLMoE should run on an L4 with separate processes (7.1; pending the GPU pilot). Qwen1.5-MoE (about 29 GB in bf16)
+   needs a 40 GB GPU or two L4s. The co-resident direct latency check of 7.4 fits only
+   OLMoE on a 40 GB GPU; on an L4 latency is limited to component timings (an estimate).

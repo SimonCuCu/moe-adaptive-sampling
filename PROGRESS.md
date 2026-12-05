@@ -3,7 +3,7 @@
 Status, plan and decisions for the project. Milestone definitions and exit criteria live
 in `design.md` section 6; this file tracks where we are against them.
 
-- Last updated: 2026-11-23
+- Last updated: 2026-12-05
 - Active branch: `inference_test`
 
 ## How to update this file
@@ -21,7 +21,7 @@ in `design.md` section 6; this file tracks where we are against them.
 | M0 | Design | done | `design.md` v2, reviewed by Codex |
 | M1 | Inference foundation (HF + vLLM) | done | CPU + tiny-model GPU verified (`97920b9`) |
 | M2 | Data and prompting | in progress | GSM8K + MATH-500 loaders, split, chat CoT prompt, extraction, grading |
-| M3 | Artifact generation (GPU) | not started | starts with a real OLMoE GPU smoke test |
+| M3 | Artifact generation (GPU) | in progress | `validate_artifacts` done; L4 configs and pilot runner ready; pilot not run yet |
 | M4 | Uncertainty scoring, S(q) | in progress | S(q), per-layer, max, LM baseline, AUROC |
 | M5 | Policies and simulation | in progress | threshold policy, calibration, simulator, all baselines |
 | M6 | Latency | not started | protocol in `design.md` 7.4 |
@@ -64,25 +64,25 @@ Each item notes where the code came from.
 Done:
 
 - [x] `data.load_dataset_questions`: GSM8K test (1,319) and MATH-500 (500), all gold answers
-      parsed; MATH-500 ids from `unique_id` (`aa90495`; ported from `dataset.py`)
-- [x] `data.assign_split`: hash of `question_id`, independent of row order (`aa90495`; new)
-- [x] `prompting.ChatCoTTemplate` (asks for `\boxed{}`) and `build_prompts` (`aa90495`; new)
-- [x] `answers.extract_answer`: last `\boxed{...}`, nested braces kept (`aa90495`; adapted
+      parsed; MATH-500 ids from `unique_id` (`152a3f7`; ported from `dataset.py`)
+- [x] `data.assign_split`: hash of `question_id`, independent of row order (`152a3f7`; new)
+- [x] `prompting.ChatCoTTemplate` (asks for `\boxed{}`) and `build_prompts` (`152a3f7`; new)
+- [x] `answers.extract_answer`: last `\boxed{...}`, nested braces kept (`152a3f7`; adapted
       from `utils.extract_answer`, which read `Final answer:`)
-- [x] `answers.normalize_answer` (`aa90495`; `utils.normalize` as is)
-- [x] `answers.is_correct`, `grade_samples`; graded samples carry `num_tokens` (`aa90495`;
+- [x] `answers.normalize_answer` (`152a3f7`; `utils.normalize` as is)
+- [x] `answers.is_correct`, `grade_samples`; graded samples carry `num_tokens` (`152a3f7`;
       adapted from `grade.py`)
-- [x] `answers.majority_vote` (`aa90495`; `utils.majority_vote` as is)
+- [x] `answers.majority_vote` (`152a3f7`; `utils.majority_vote` as is)
 
 Open:
 
-- [x] Grader unit tests on edge cases (MATH `\boxed{}`, fractions): `tests/test_answers.py` (`aa90495`)
+- [x] Grader unit tests on edge cases (MATH `\boxed{}`, fractions): `tests/test_answers.py` (`152a3f7`)
 - [x] Pin dataset revisions: `data.base.PINNED_REVISIONS` (gsm8k `740312a`, math500 `6e4ed1a`)
 - [ ] ARC-Challenge loader (optional dataset)
 - [ ] `FewShotCoTTemplate` (only needed for base checkpoints)
 - [x] `datasets` is an optional extra (`pip install -e '.[data]'`), imported inside the loader
       like vLLM, so the package imports without it
-- [x] Script: dataset -> `questions.jsonl` + `prompts.jsonl`: `scripts/prepare_questions.py` (`aa90495`)
+- [x] Script: dataset -> `questions.jsonl` + `prompts.jsonl`: `scripts/prepare_questions.py` (`152a3f7`)
 
 ## M4 Uncertainty scoring, S(q)
 
@@ -90,15 +90,15 @@ Done (checked against the original `router_scores.py` on both tiny models):
 
 - [x] `normalized_entropy` (uses the model's real E, not a fixed 64), `select_layers`
       (all / early / late / list), `token_mask` (prompt / response),
-      `router_uncertainty_score` (layer mean or max, then token mean or max) (`aa90495`)
+      `router_uncertainty_score` (layer mean or max, then token mean or max) (`152a3f7`)
 - [x] `RouterScoreConfig.skip_leading_tokens` and `LMScoreConfig.skip_leading_tokens`
-      (the original `n_prefix`) (`aa90495`)
-- [x] `lm_uncertainty_score`: mean NLL (= log perplexity), mean / max entropy (`aa90495`)
-- [x] `evaluation.auroc` (`aa90495`; from `evaluate.py`)
+      (the original `n_prefix`) (`152a3f7`)
+- [x] `lm_uncertainty_score`: mean NLL (= log perplexity), mean / max entropy (`152a3f7`)
+- [x] `evaluation.auroc` (`152a3f7`; from `evaluate.py`)
 
 Open:
 
-- [x] Script: score stored prompt traces -> `scores/router_scores.jsonl`: `scripts/score_router_traces.py` (`aa90495`)
+- [x] Script: score stored prompt traces -> `scores/router_scores.jsonl`: `scripts/score_router_traces.py` (`152a3f7`)
 - [x] `skip_leading_tokens` per model, measured with the repo's tokenize path: OLMoE-Instruct 6
       (`<|endoftext|><|user|>\n`), Qwen1.5-MoE-Chat 14 (default system prompt + `<|im_start|>user\n`).
       The trailing assistant prefix (OLMoE 7, Qwen 5 tokens) and the CoT instruction are still
@@ -111,19 +111,19 @@ Open:
 Done (checked against the original `baselines.py` / `router_method.py` on 1,200 fake
 questions: identical per question):
 
-- [x] `ThresholdPolicy` (`aa90495`; from `gated`)
+- [x] `ThresholdPolicy` (`152a3f7`; from `gated`)
 - [x] `calibrate_threshold`: target average k (from `tau_threshold`) and target error
-      rate (new) (`aa90495`)
+      rate (new) (`152a3f7`)
 - [x] `simulate` for router_threshold, single, fixed_sc, adaptive_consistency, esc, random
-      (`aa90495`)
+      (`152a3f7`)
 - [x] Baselines: single sample, fixed SC, Adaptive-Consistency (beta), ESC, random
-      allocation (`aa90495`; from `baselines.py`)
-- [x] `accuracy`, `average_tokens`, `mean_rounds`, `paired_gain` (`aa90495`)
+      allocation (`152a3f7`; from `baselines.py`)
+- [x] `accuracy`, `average_tokens`, `mean_rounds`, `paired_gain` (`152a3f7`)
 
 Open:
 
 - [x] Script: run every method at each budget, print the table, save results and the plot:
-      `scripts/make_results.py`, from the original `evaluate.py` main (`aa90495`)
+      `scripts/make_results.py`, from the original `evaluate.py` main (`152a3f7`)
 - [ ] `MultiLevelPolicy` (only if the binary policy works)
 - [ ] Other Adaptive-Consistency stopping criteria (only beta is implemented)
 - [ ] Accuracy-vs-tokens curves and the C2 analysis on real data (exit criterion; needs M3)
@@ -134,6 +134,7 @@ Open:
       backends record them as provenance (replaces automatic vLLM commit discovery).
 - [ ] Prompt-length preflight: tokenized prompt length + `max_tokens` must fit the engine
       context (e.g. `max_model_len` 4096 with `max_tokens` 512 allows prompts up to 3584).
+      The pilot report checks it on the pilot questions; the full question set is not checked yet.
       Overlong-prompt policy (revisable, see the decision log 2026-11-23):
       - **Current choice: raise `max_model_len` to the model's native context.**
         OLMoE-1B-7B: 4096 (already the maximum, no headroom). Qwen1.5-MoE-A2.7B: 32768
@@ -142,9 +143,32 @@ Open:
       - Kept as alternatives if prompts still overflow at the native limit:
         drop the question (report how many) or truncate few-shot exemplars (keep the
         question intact; record the template change in the manifest).
-- [ ] Pilot on the target GPU: about 10 real OLMoE questions through the existing CLIs
-      (tokenize, extract, pool, greedy).
-- [x] Implement `evaluation.validate_artifacts` (uncommitted): complete question set, one
+- [x] Generation configs for one L4 (uncommitted): `gpu_memory_utilization` 0.9 in
+      `olmoe_gsm8k.yaml` (was 0.6, which left no KV-cache room next to the ~12.9 GiB of
+      OLMoE weights); new `olmoe_math500.yaml` with `max_tokens` 1024 (design 7.1).
+      0.9 is a pilot candidate: the fit on an L4 is not verified on a GPU yet. vLLM 0.10.1.1
+      (V1 worker) refuses to start unless free GPU memory >= 0.9 x total, so nothing else may
+      hold the card; the pilot logs the free memory at each stage start and warns.
+- [x] One-command pilot (uncommitted): `python scripts/run_pilot.py` (`pilot.py`,
+      `tests/test_pilot.py`). Runs prepare, a data check (positive `--limit`, paired ids,
+      no more questions than `--limit`, before any GPU work), tokenize, prompt traces, pool,
+      greedy, greedy response traces, validate and score on the first 25 questions of GSM8K
+      and MATH-500, each stage in its own process with the bulk-run configs (only `run_dir`
+      changes). Writes `runs/pilot/olmoe-1b-7b/pilot_report.{md,json}`: per-stage wall time,
+      GPU memory at start and peak, host-RAM peak, truncation, missing `\boxed{}`, accuracy,
+      artifact sizes, disk free / HF cache / pilot output before and after (links counted
+      once), and a low-high time range and disk extrapolated to 1,319 + 500 questions under a
+      stated linear assumption. Each dataset ends `ok`, `invalid` (validation failed; later
+      stages still run for diagnostics), `failed` or `summary_error`; estimates and the total
+      are withheld unless every run is `ok`, and the script then exits non-zero. A low-free-
+      memory warning is attached to the pool / greedy stage even when it fails to start.
+      `--overwrite --no-response-traces` is refused while old response traces exist (use a
+      fresh `--out-dir`). CPU dry run with the tiny model passes.
+- [ ] Pilot on one L4: `python scripts/run_pilot.py`; first run of the real OLMoE through
+      this code on a GPU, and the check that `gpu_memory_utilization` 0.9 fits. Machine
+      (recommended, not provisioned yet): g2-standard-12 (12 vCPU, 48 GB RAM), 100 GB
+      pd-balanced disk.
+- [x] Implement `evaluation.validate_artifacts` (`1229297`): complete question set, one
       finite full-E trace with aligned LM stats per question, 20 pool + 1 greedy samples,
       matching identities; reports every problem, never raises. CLI:
       `python scripts/validate_artifacts.py --run-dir <run> --questions <questions.jsonl>`
@@ -155,6 +179,10 @@ Open:
 
 - M6: batch-size-1, warmed, end-to-end timing at the actual `k` and rounds, with
   synchronized HF costs. M1 batch timings do not give per-question policy latency.
+- M6 on our GPUs (open, decide at M6): one L4 cannot hold HF and vLLM OLMoE together, so on
+  an L4 the components can only be timed in separate processes and summed (an estimate,
+  as design 7.4 already labels replayed latency). The direct co-resident check needs a
+  40 GB GPU (OLMoE only); Qwen cannot be co-resident on any GPU we can get.
 
 ## Verified environments
 
@@ -163,13 +191,17 @@ Open:
 | macOS, CPU | torch 2.11, transformers 5.7 | CPU suite passes |
 | GCP L4 (24 GB), driver 560 / CUDA 12.6 | vLLM 0.10.1.1, torch 2.7.1+cu126, transformers 4.57.6 | CPU + GPU suites pass (108 tests, 6 GPU) |
 
-The L4 is a test machine only. Real-model runs (M3 onward) will use a larger GPU.
+The L4 is also the M3 machine for OLMoE (decision log 2026-12-05). No 80 GB GPU is
+available; Qwen1.5-MoE (about 29 GB of bf16 weights) needs a 40 GB GPU or two L4s.
 
 ## Next steps
 
-1. Commit the M2 / M4 / M5 work above to `inference_test`.
-2. M2 / M4 / M5: the remaining open items above.
-3. M3: complete "Before M3 bulk generation" above, then bulk generation.
+1. Codex review, then commit the L4 configs and the pilot runner.
+2. Run `scripts/run_pilot.py` on one L4; read `pilot_report.md` (fit, time, disk,
+   truncation, missing `\boxed{}`) and adjust `max_tokens` or the prompt if needed.
+3. Pin model and tokenizer SHAs, then bulk-generate OLMoE on GSM8K and MATH-500 on the L4.
+4. First AUROC table and accuracy-vs-tokens curves (`score_router_traces.py`, `make_results.py`).
+5. Later: Qwen and the M6 direct check need a 40 GB GPU; M2 / M4 / M5 open items above.
 
 ## Decision log
 
@@ -188,3 +220,7 @@ The L4 is a test machine only. Real-model runs (M3 onward) will use a larger GPU
 | 2026-11-23 | Answers are written as `\boxed{}` for GSM8K and MATH; extraction takes the last box | one format for both datasets; replaces the `Final answer:` format of the original scripts |
 | 2026-11-23 | `GradedSample` carries `num_tokens` | the simulator needs sample lengths to count token cost, and only receives graded samples |
 | 2026-11-23 | `--skip-leading-tokens`: 6 for OLMoE-Instruct, 14 for Qwen1.5-MoE-Chat | the chat-template prefix is identical for every question, so it carries no signal; counts measured from the tokenizers |
+| 2026-12-05 | GPU budget: one NVIDIA L4 (24 GB) is readily available, 40 GB is the most we may get, no 80 GB | user constraint |
+| 2026-12-05 | Bulk generation runs HF extraction and vLLM sampling as separate processes, one model on the GPU at a time; generation configs give vLLM `gpu_memory_utilization` 0.9 as the pilot candidate (fit on an L4 pending GPU verification). HF and vLLM share a GPU only in M6 latency runs, which set their own value | 0.6 assumed a co-resident HF model and leaves no KV-cache room on an L4 (OLMoE weights ~12.9 GiB of ~22.5 GiB usable); vLLM 0.10.1.1 needs 0.9 x total free at start, so the card must be otherwise idle |
+| 2026-12-05 | OLMoE first, on one L4. Machine shape is a recommendation, not provisioned: g2-standard-12 (12 vCPU, 48 GB RAM, the shape the user asked about) with a 100 GB pd-balanced disk | user choice (one L4, OLMoE first); Qwen (~29 GB in bf16) does not fit an L4 |
+| 2026-12-05 | The pilot uses the bulk-run configs unchanged (only `run_dir` is overridden), 25 questions per dataset; time is extrapolated as a low-high range under a stated linear assumption | extrapolation needs pilot and bulk settings to match; length mix, batching, padding and KV-cache preemption at full scale can move throughput either way, so no single number is claimed |
