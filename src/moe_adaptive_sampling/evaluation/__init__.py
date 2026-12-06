@@ -5,6 +5,7 @@ from .bootstrap import (
     bootstrap_auroc,
     bootstrap_auroc_diff,
     bootstrap_mean,
+    compare_group_gain,
     compare_to_random,
     compare_to_random_at_equal_tokens,
 )
@@ -17,6 +18,7 @@ __all__ = [
     "bootstrap_auroc",
     "bootstrap_auroc_diff",
     "bootstrap_mean",
+    "compare_group_gain",
     "compare_to_random",
     "compare_to_random_at_equal_tokens",
     "accuracy",
