@@ -272,6 +272,41 @@ def _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_tes
     }
 
 
+def _latency_report(run_dir, methods, per_q) -> dict:
+    """Per-question latency p50/p95 of every method, from separately timed components (an ESTIMATE)."""
+    from .evaluation.latency import load_component_timings, method_latency
+    from .types import PolicyDecision
+
+    measured = load_component_timings(run_dir)
+    if not measured:
+        print("\nLatency: no component timings in this run (scripts/time_components.py --stage router / vllm adds them)")
+        return {}
+    print(
+        f"\nLatency per question, seconds. ESTIMATE from separately timed components "
+        f"(batch size 1, {len(measured)} timed test questions), not measured end to end."
+    )
+    print("ideal = router prefill removed (router logits free from vLLM's own prefill); equal to the estimate for other methods")
+    print(f"{'method':26s} {'n':>4s} {'p50':>7s} {'p95':>7s} {'mean':>7s}   {'ideal p50':>9s} {'ideal p95':>9s}")
+    rows = {}
+    for m in methods:
+        decisions = {q: PolicyDecision(q, int(v["k"]), int(v["rounds"])) for q, v in per_q[m.name].items()}
+        batch = {"adaptive_consistency": m.params.get("step_size", 1), "esc": m.params.get("window_size", 5)}.get(m.kind)
+        try:
+            out = method_latency(
+                decisions, measured, method=m.name, batch=batch, uses_router=m.kind == "router_threshold"
+            )
+        except ValueError as e:
+            print(f"{m.name:26s} skipped: {e}")
+            continue
+        rows[m.name] = out
+        seq, ideal = out["sequential"], out["ideal"]
+        print(
+            f"{m.name:26s} {out['n_questions']:4d} {seq['p50']:7.2f} {seq['p95']:7.2f} {seq['mean']:7.2f}   "
+            f"{ideal['p50']:9.2f} {ideal['p95']:9.2f}"
+        )
+    return rows
+
+
 def results_main(argv=None) -> None:
     p = _base_parser("Grade the samples, run every method on the test split, print the table, save results.")
     p.add_argument("--questions", required=True, help="questions.jsonl from prepare_questions.py")
@@ -360,9 +395,14 @@ def results_main(argv=None) -> None:
         boot = _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_test)
         pool_frac = {q: sum(g.is_correct for g in s) / len(s) for q, s in group_by_question(pool_test).items()}
         c2 = _c2_report(args, names, scores, cal, test, per_q, pool_test, pool_frac)
+    latency = _latency_report(run_dir, methods, per_q)
     out_dir.mkdir(parents=True, exist_ok=True)
     with open(out_dir / "results.json", "w") as f:
-        json.dump({"table": table, "auroc": auroc_table, "auroc_per_layer": per_layer, "k": args.k, "bootstrap": boot, "c2": c2}, f, indent=2)
+        json.dump(
+            {"table": table, "auroc": auroc_table, "auroc_per_layer": per_layer, "k": args.k, "bootstrap": boot, "c2": c2, "latency": latency},
+            f,
+            indent=2,
+        )
     print(f"\nsaved {out_dir / 'results.json'}")
 
     # accuracy vs tokens plot (skipped if matplotlib is missing)
@@ -410,6 +450,36 @@ def validate_main(argv=None) -> None:
     )
     print(report.summary())
     raise SystemExit(0 if report.ok else 1)
+
+
+def latency_main(argv=None) -> None:
+    p = _base_parser(
+        "Time latency components at batch size 1 (design 7.4). Run --stage router and --stage vllm as two "
+        "SEPARATE processes, one after the other, on an otherwise idle GPU."
+    )
+    p.add_argument("--stage", choices=["router", "vllm"], required=True)
+    p.add_argument("--questions", default=None, help="questions.jsonl; time only test-split questions (recommended)")
+    p.add_argument("--limit", type=_positive_int, default=100, help="how many questions to time (default 100)")
+    p.add_argument("--warmup", type=int, default=None, help="warm-up requests to discard (default 3 router, 2 vllm)")
+    p.add_argument("--repeats", type=_positive_int, default=None, help="timings per measurement, median kept (default 5 router, 1 vllm)")
+    p.add_argument("--batch-sizes", type=_positive_int, nargs="+", default=[1, 3, 5, 10, 20], help="vllm stage: samples per call")
+    p.add_argument("--skip-leading-tokens", type=int, default=6, help="router stage: chat-template prefix ignored by S(q)")
+    args = p.parse_args(argv)
+
+    from .evaluation.latency_measure import run_latency_stage
+
+    out = run_latency_stage(
+        _load(args),
+        args.stage,
+        questions_path=args.questions,
+        limit=args.limit,
+        warmup=args.warmup,
+        repeats=args.repeats,
+        batch_sizes=args.batch_sizes,
+        skip_leading_tokens=args.skip_leading_tokens,
+        overwrite=args.overwrite,
+    )
+    print(json.dumps({"latency": str(out)}))
 
 
 def pilot_main(argv=None) -> None:
