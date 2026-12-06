@@ -9,7 +9,7 @@ from .bootstrap import (
     compare_to_random,
     compare_to_random_at_equal_tokens,
 )
-from .latency import latency_summary, question_timing_estimate
+from .latency import latency_summary, load_component_timings, method_latency, question_timing_estimate, round_sizes
 from .metrics import accuracy, auroc, average_tokens, mean_rounds, paired_gain
 from .validation import ValidationReport, validate_artifacts
 
@@ -27,6 +27,9 @@ __all__ = [
     "mean_rounds",
     "paired_gain",
     "latency_summary",
+    "load_component_timings",
+    "method_latency",
+    "round_sizes",
     "question_timing_estimate",
     "ValidationReport",
     "validate_artifacts",
