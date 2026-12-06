@@ -130,11 +130,90 @@ def score_main(argv=None) -> None:
     print(json.dumps({"router_scores": str(out_path), "num_questions": len(rows)}))
 
 
+def _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_test) -> dict:
+    """Print and return paired-bootstrap intervals (see evaluation/bootstrap.py)."""
+    from .evaluation.bootstrap import (
+        bootstrap_auroc,
+        bootstrap_auroc_diff,
+        compare_to_random,
+        compare_to_random_at_equal_tokens,
+    )
+    from .simulation import MethodSpec, simulate
+
+    n_boot = args.n_boot
+
+    def fmt(ci, digits=3, signed=True):
+        sign = "+" if signed else ""
+        star = "*" if ci.excludes_null else " "
+        return f"{ci.estimate:{sign}.{digits}f} [{ci.lo:{sign}.{digits}f}, {ci.hi:{sign}.{digits}f}]{star}"
+
+    print(f"\nPaired bootstrap: 95% intervals over {len(test)} test questions, {n_boot} resamples")
+    print("* = the interval leaves out the null value (no difference / coin flip), so it is probably not noise")
+
+    auroc_ci = {n: bootstrap_auroc([scores[q][n] for q in test], wrong, n_boot) for n in names}
+    print("\nAUROC  (null = 0.5)")
+    for n, ci in auroc_ci.items():
+        print(f"  {n:6s} {fmt(ci, signed=False)}")
+
+    diff_ci = {}
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            diff_ci[f"{a} - {b}"] = bootstrap_auroc_diff(
+                [scores[q][a] for q in test], [scores[q][b] for q in test], wrong, n_boot
+            )
+    if diff_ci:
+        print("\nAUROC difference  (null = 0)")
+        for name, ci in diff_ci.items():
+            print(f"  {name:12s} {fmt(ci)}")
+
+    # Random allocation is compared as an EXPECTED value at the gate's realized average k,
+    # so the result does not depend on which random subset a single seed happened to pick.
+    one = per_q["1 sample"]
+    full_name = f"fixed SC k={args.k}"
+    full = per_q[full_name] if full_name in per_q else simulate(MethodSpec(full_name, "fixed_sc", {"k": args.k}), pool_test).per_question
+    gate_rows, token_rows = {}, {}
+    print("\nGate vs random allocation at the same realized average k (random = expected value)")
+    print(f"{'gate':20s} {'mean k':>6s}  {'accuracy gain vs random':>28s}  {'extra tokens vs random':>26s}")
+    for m in methods:
+        if m.kind != "router_threshold":
+            continue
+        c = compare_to_random(per_q[m.name], one, full, n_boot)
+        gate_rows[m.name] = {k: (v.to_dict() if hasattr(v, "to_dict") else v) for k, v in c.items()}
+        print(f"{m.name:20s} {c['mean_k']:6.2f}  {fmt(c['delta_accuracy']):>28s}  {fmt(c['delta_tokens'], 0):>26s}")
+    n_cmp = len(gate_rows)
+    if n_cmp:
+        print(f"({n_cmp} comparisons: about {0.05 * n_cmp:.1f} stars are expected by chance alone)")
+
+    # Same samples can still mean different cost (a gate may favour short or long answers), so also
+    # give random allocation exactly the gate's average TOKENS and compare accuracy there.
+    print("\nGate vs random allocation at the same average TOKENS (random gets the gate's token cost)")
+    print(f"{'gate':20s} {'tokens':>7s} {'random k':>8s}  {'accuracy gain vs random':>28s}")
+    for m in methods:
+        if m.kind != "router_threshold":
+            continue
+        c = compare_to_random_at_equal_tokens(per_q[m.name], one, full, n_boot)
+        token_rows[m.name] = {k: (v.to_dict() if hasattr(v, "to_dict") else v) for k, v in c.items()}
+        flag = "+" if c["out_of_range"] else " "  # + = the gate's cost is outside what random can reach
+        print(f"{m.name:20s} {c['mean_tokens']:7.0f} {c['matched_mean_k']:7.2f}{flag}  {fmt(c['delta_accuracy']):>28s}")
+    if any(r["out_of_range"] for r in token_rows.values()):
+        print("(+ = random cannot reach this token cost, so its budget was clipped; treat as approximate)")
+    return {
+        "n_boot": n_boot,
+        "level": 0.95,
+        "n_test_questions": len(test),
+        "auroc": {n: ci.to_dict() for n, ci in auroc_ci.items()},
+        "auroc_diff": {n: ci.to_dict() for n, ci in diff_ci.items()},
+        "gate_vs_random": gate_rows,
+        "gate_vs_random_equal_tokens": token_rows,
+    }
+
+
 def results_main(argv=None) -> None:
     p = _base_parser("Grade the samples, run every method on the test split, print the table, save results.")
     p.add_argument("--questions", required=True, help="questions.jsonl from prepare_questions.py")
     p.add_argument("--k", type=int, default=10, help="how many samples a 'hard' question gets")
     p.add_argument("--budgets", type=float, nargs="+", default=[1.5, 2, 3, 5], help="average samples per question")
+    p.add_argument("--n-boot", type=int, default=5000, help="bootstrap resamples for the confidence intervals (0 = skip)")
     args = p.parse_args(argv)
 
     from pathlib import Path
@@ -199,18 +278,21 @@ def results_main(argv=None) -> None:
 
     test_scores = {q: scores[q] for q in test}
     table = {}
+    per_q = {}  # per-question outcomes, used by the bootstrap
     for m in methods:
         s = {q: v[m.name.split()[1]] for q, v in test_scores.items()} if m.kind == "router_threshold" else None
         r = simulate(m, pool_test, scores=s, graded_greedy=greedy_test)
         table[m.name] = {"accuracy": accuracy(r), "tokens": average_tokens(r), "rounds": mean_rounds(r)}
+        per_q[m.name] = r.per_question
 
     # 6. print and save
     print(f"\n{'method':26s} {'acc':>6s} {'tokens':>8s} {'rounds':>7s}")
     for name, m in table.items():
         print(f"{name:26s} {m['accuracy']:6.3f} {m['tokens']:8.0f} {m['rounds']:7.2f}")
+    boot = _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_test) if args.n_boot > 0 else {}
     out_dir.mkdir(parents=True, exist_ok=True)
     with open(out_dir / "results.json", "w") as f:
-        json.dump({"table": table, "auroc": auroc_table, "auroc_per_layer": per_layer, "k": args.k}, f, indent=2)
+        json.dump({"table": table, "auroc": auroc_table, "auroc_per_layer": per_layer, "k": args.k, "bootstrap": boot}, f, indent=2)
     print(f"\nsaved {out_dir / 'results.json'}")
 
     # accuracy vs tokens plot (skipped if matplotlib is missing)
