@@ -9,6 +9,7 @@ from moe_adaptive_sampling.evaluation.bootstrap import (
     bootstrap_auroc,
     bootstrap_auroc_diff,
     bootstrap_mean,
+    compare_group_gain,
     compare_to_random,
     compare_to_random_at_equal_tokens,
     expected_random,
@@ -218,3 +219,36 @@ def test_equal_tokens_rejects_degenerate_costs_and_missing_questions():
         compare_to_random_at_equal_tokens(same, same, same, n_boot=10)
     with pytest.raises(ValueError, match="missing"):
         compare_to_random_at_equal_tokens({"zzz": {"correct": True, "tokens": 1, "k": 1}}, same, same, n_boot=10)
+
+
+def test_group_gain_hand_computed():
+    group = [True, True, False, False]
+    out = compare_group_gain(group, [0, 0, 1, 1], [1, 1, 1, 0], n_boot=100)
+    assert (out["n_high"], out["n_low"]) == (2, 2)
+    assert out["gain_high"].estimate == pytest.approx(1.0)
+    assert out["gain_low"].estimate == pytest.approx(-0.5)
+    assert out["gain_diff"].estimate == pytest.approx(1.5)
+
+
+def test_group_gain_empty_group_gives_nan_not_an_error():
+    out = compare_group_gain([False, False, False], [0, 1, 0], [1, 1, 0], n_boot=50)
+    assert out["n_high"] == 0
+    assert np.isnan(out["gain_high"].estimate) and np.isnan(out["gain_diff"].estimate)
+    assert out["gain_low"].estimate == pytest.approx(1 / 3 - 0.0)  # (1 + 0 + 0) / 3
+
+
+def test_group_gain_detects_a_group_that_benefits_and_ignores_a_blind_one():
+    rng = np.random.default_rng(12)
+    n = 600
+    c1 = rng.random(n) < 0.3
+    helped = (rng.random(n) < 0.4) & ~c1
+    ck = c1 | helped
+    informative = compare_group_gain(helped | (rng.random(n) < 0.1), c1, ck, n_boot=500)
+    assert informative["gain_diff"].lo > 0
+    blind = compare_group_gain(rng.random(n) < 0.5, c1, ck, n_boot=500)
+    assert blind["gain_diff"].lo < 0 < blind["gain_diff"].hi
+
+
+def test_group_gain_rejects_mismatched_lengths():
+    with pytest.raises(ValueError):
+        compare_group_gain([True], [0, 1], [1, 1], n_boot=10)

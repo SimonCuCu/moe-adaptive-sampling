@@ -130,6 +130,74 @@ def score_main(argv=None) -> None:
     print(json.dumps({"router_scores": str(out_path), "num_questions": len(rows)}))
 
 
+def _one_and_k_runs(args, per_q, pool_test):
+    """Per-question outcomes with 1 sample and with k samples (k = args.k), on the test split."""
+    from .simulation import MethodSpec, simulate
+
+    full_name = f"fixed SC k={args.k}"
+    if full_name in per_q:
+        full = per_q[full_name]
+    else:
+        full = simulate(MethodSpec(full_name, "fixed_sc", {"k": args.k}), pool_test).per_question
+    return per_q["1 sample"], full
+
+
+def _c2_report(args, names, scores, cal, test, per_q, pool_test, pool_frac) -> dict:
+    """Claim C2 directly: do high-score questions gain more from 1 -> k samples? (paired bootstrap)"""
+    import numpy as np
+
+    from .evaluation.bootstrap import compare_group_gain
+
+    one, full = _one_and_k_runs(args, per_q, pool_test)
+    c1 = [float(one[q]["correct"]) for q in test]
+    ck = [float(full[q]["correct"]) for q in test]
+    fr = np.array([pool_frac[q] for q in test])
+    n_boot = args.n_boot
+
+    def fmt(ci):
+        star = "*" if ci.excludes_null else " "
+        return f"{ci.estimate:+.3f} [{ci.lo:+.3f}, {ci.hi:+.3f}]{star}"
+
+    print(f"\nC2: gain in accuracy from 1 to {args.k} samples, high-score vs low-score questions")
+    print("(groups are cut at calibration-split quantiles; * = the interval leaves out 0)")
+    print(f"{'group':14s} {'n hi/lo':>9s}  {'gain, high':>24s}  {'gain, low':>24s}  {'high - low':>24s}")
+    rows = {}
+    for n in names:
+        cal_scores = np.array([scores[q][n] for q in cal])
+        test_scores = np.array([scores[q][n] for q in test])
+        for share in (0.5, 0.3):  # top half / top 30% count as "high"
+            tau = float(np.quantile(cal_scores, 1 - share))
+            group = test_scores >= tau
+            r = compare_group_gain(group, c1, ck, n_boot)
+            label = f"{n} top {int(share * 100)}%"
+            rows[label] = {
+                "tau": tau,
+                "n_high": r["n_high"],
+                "n_low": r["n_low"],
+                "gain_high": r["gain_high"].to_dict(),
+                "gain_low": r["gain_low"].to_dict(),
+                "gain_diff": r["gain_diff"].to_dict(),
+                # where gains can come from: questions with no correct sample cannot be fixed, all-correct need nothing
+                "share_hopeless_high": float((fr[group] == 0).mean()) if group.any() else float("nan"),
+                "share_hopeless_low": float((fr[~group] == 0).mean()) if (~group).any() else float("nan"),
+                "share_easy_high": float((fr[group] == 1).mean()) if group.any() else float("nan"),
+                "share_easy_low": float((fr[~group] == 1).mean()) if (~group).any() else float("nan"),
+            }
+            print(
+                f"{label:14s} {r['n_high']:4d}/{r['n_low']:<4d} {fmt(r['gain_high']):>24s}  "
+                f"{fmt(r['gain_low']):>24s}  {fmt(r['gain_diff']):>24s}"
+            )
+    print("\nWhere extra samples can help: share of questions with 0 of the pool samples correct (hopeless)")
+    print("or all of them correct (easy). Mixed questions are the only ones that can gain.")
+    print(f"{'group':14s} {'hopeless hi':>12s} {'hopeless lo':>12s} {'easy hi':>9s} {'easy lo':>9s}")
+    for label, r in rows.items():
+        print(
+            f"{label:14s} {r['share_hopeless_high']:12.2f} {r['share_hopeless_low']:12.2f} "
+            f"{r['share_easy_high']:9.2f} {r['share_easy_low']:9.2f}"
+        )
+    return {"k": args.k, "n_boot": n_boot, "groups": rows}
+
+
 def _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_test) -> dict:
     """Print and return paired-bootstrap intervals (see evaluation/bootstrap.py)."""
     from .evaluation.bootstrap import (
@@ -138,8 +206,6 @@ def _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_tes
         compare_to_random,
         compare_to_random_at_equal_tokens,
     )
-    from .simulation import MethodSpec, simulate
-
     n_boot = args.n_boot
 
     def fmt(ci, digits=3, signed=True):
@@ -168,9 +234,7 @@ def _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_tes
 
     # Random allocation is compared as an EXPECTED value at the gate's realized average k,
     # so the result does not depend on which random subset a single seed happened to pick.
-    one = per_q["1 sample"]
-    full_name = f"fixed SC k={args.k}"
-    full = per_q[full_name] if full_name in per_q else simulate(MethodSpec(full_name, "fixed_sc", {"k": args.k}), pool_test).per_question
+    one, full = _one_and_k_runs(args, per_q, pool_test)
     gate_rows, token_rows = {}, {}
     print("\nGate vs random allocation at the same realized average k (random = expected value)")
     print(f"{'gate':20s} {'mean k':>6s}  {'accuracy gain vs random':>28s}  {'extra tokens vs random':>26s}")
@@ -289,10 +353,16 @@ def results_main(argv=None) -> None:
     print(f"\n{'method':26s} {'acc':>6s} {'tokens':>8s} {'rounds':>7s}")
     for name, m in table.items():
         print(f"{name:26s} {m['accuracy']:6.3f} {m['tokens']:8.0f} {m['rounds']:7.2f}")
-    boot = _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_test) if args.n_boot > 0 else {}
+    boot, c2 = {}, {}
+    if args.n_boot > 0:
+        from .baselines.self_consistency import group_by_question
+
+        boot = _bootstrap_report(args, names, scores, test, wrong, methods, per_q, pool_test)
+        pool_frac = {q: sum(g.is_correct for g in s) / len(s) for q, s in group_by_question(pool_test).items()}
+        c2 = _c2_report(args, names, scores, cal, test, per_q, pool_test, pool_frac)
     out_dir.mkdir(parents=True, exist_ok=True)
     with open(out_dir / "results.json", "w") as f:
-        json.dump({"table": table, "auroc": auroc_table, "auroc_per_layer": per_layer, "k": args.k, "bootstrap": boot}, f, indent=2)
+        json.dump({"table": table, "auroc": auroc_table, "auroc_per_layer": per_layer, "k": args.k, "bootstrap": boot, "c2": c2}, f, indent=2)
     print(f"\nsaved {out_dir / 'results.json'}")
 
     # accuracy vs tokens plot (skipped if matplotlib is missing)

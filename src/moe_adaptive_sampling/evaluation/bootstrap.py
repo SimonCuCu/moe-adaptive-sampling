@@ -274,3 +274,52 @@ def compare_to_random_at_equal_tokens(
         "random_accuracy": float(point_random),
         "delta_accuracy": _summarize(float(point_delta), boots, n, level, 0.0),
     }
+
+
+def compare_group_gain(
+    group: Sequence[bool],
+    correct_one: Sequence[float],
+    correct_full: Sequence[float],
+    n_boot: int = 5000,
+    seed: int = 0,
+    level: float = 0.95,
+) -> dict:
+    """Claim C2, directly: do the questions in `group` (e.g. high score) gain more from k samples?
+
+    gain of a set of questions = accuracy with k samples - accuracy with 1 sample, on the same questions.
+    Returns the gain inside the group, outside it, and (inside - outside) with paired bootstrap intervals.
+    A positive difference means extra samples are better spent on the group. The group is fixed in advance
+    (cut from the calibration split), so only the questions are resampled, not the cut.
+    """
+    g = np.asarray(group, dtype=bool)
+    c1 = np.asarray(correct_one, dtype=np.float64)
+    ck = np.asarray(correct_full, dtype=np.float64)
+    if not len(g) == len(c1) == len(ck):
+        raise ValueError("group, correct_one and correct_full must have the same length")
+    if len(g) == 0:
+        raise ValueError("no questions")
+    _check(n_boot, level)
+    n = len(g)
+    d = ck - c1
+    gf = g.astype(np.float64)
+
+    def gains(dd, gg):  # works on 1-D or (chunk, n) arrays
+        with np.errstate(divide="ignore", invalid="ignore"):
+            hi = (dd * gg).sum(axis=-1) / gg.sum(axis=-1)
+            lo = (dd * (1 - gg)).sum(axis=-1) / (1 - gg).sum(axis=-1)
+        return hi, lo
+
+    hi0, lo0 = gains(d, gf)
+    rng = np.random.default_rng(seed)
+    hi_b, lo_b = np.empty(n_boot), np.empty(n_boot)
+    for start in range(0, n_boot, _CHUNK):
+        stop = min(start + _CHUNK, n_boot)
+        idx = rng.integers(0, n, size=(stop - start, n))
+        hi_b[start:stop], lo_b[start:stop] = gains(d[idx], gf[idx])
+    return {
+        "n_high": int(g.sum()),
+        "n_low": int(n - g.sum()),
+        "gain_high": _summarize(float(hi0), hi_b, n, level, 0.0),
+        "gain_low": _summarize(float(lo0), lo_b, n, level, 0.0),
+        "gain_diff": _summarize(float(hi0 - lo0), hi_b - lo_b, n, level, 0.0),
+    }
