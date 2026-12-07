@@ -3,7 +3,7 @@
 Status, plan and decisions for the project. Milestone definitions and exit criteria live
 in `design.md` section 6; this file tracks where we are against them.
 
-- Last updated: 2026-12-05
+- Last updated: 2026-12-06
 - Active branch: `inference_test`
 
 ## How to update this file
@@ -21,10 +21,10 @@ in `design.md` section 6; this file tracks where we are against them.
 | M0 | Design | done | `design.md` v2, reviewed by Codex |
 | M1 | Inference foundation (HF + vLLM) | done | CPU + tiny-model GPU verified (`97920b9`) |
 | M2 | Data and prompting | in progress | GSM8K + MATH-500 loaders, split, chat CoT prompt, extraction, grading |
-| M3 | Artifact generation (GPU) | in progress | L4 pilot passed (one L4 holds OLMoE); bulk generation not run yet |
+| M3 | Artifact generation (GPU) | done | OLMoE on one L4 (2026-12-06): GSM8K 1,319 and MATH-500 500 questions, `validate_artifacts` PASS on both; Qwen not run |
 | M4 | Uncertainty scoring, S(q) | in progress | S(q), per-layer, max, LM baseline, AUROC |
-| M5 | Policies and simulation | in progress | threshold policy, calibration, simulator, all baselines |
-| M6 | Latency | not started | protocol in `design.md` 7.4; on an L4, components timed in separate processes |
+| M5 | Policies and simulation | in progress | threshold policy, calibration, simulator, all baselines; OLMoE accuracy-vs-tokens tables and plots, bootstrap CIs and the C2 analysis exist (2026-12-06), awaiting team review |
+| M6 | Latency | in progress | timing harness and per-question estimates done for OLMoE (`9b7ff48`, 100 test questions per dataset); the directly timed end-to-end check is not built |
 | M7 | Ablations and second model | not started | |
 
 ## M1 Inference foundation
@@ -218,14 +218,39 @@ needed with Secure Boot off). Install the Python packages with the README recipe
 `pip install -e ".[gpu,data,dev]"` used to pull datasets 5 -> huggingface-hub 1.x ->
 transformers 5.20, now blocked by `datasets<4` in the data extra.
 
+## OLMoE results so far (test split, 2026-12-06)
+
+Produced by `make_results.py` (95% paired-bootstrap intervals over test questions). The generated
+artifacts live in `runs/` and are not in git.
+
+- **C1 (S(q) predicts greedy errors):** AUROC for S is 0.627 [0.593, 0.660] on GSM8K and 0.644
+  [0.552, 0.729] on MATH-500; S_max is 0.578 and 0.698. A modest but real signal. The LM baseline
+  (ppl) is below 0.5 on both (0.399, 0.295): higher prompt perplexity goes with fewer greedy errors.
+- **C2 (extra samples help high-S questions more):** not supported. The gain from 1 to k samples is
+  about the same in high- and low-score groups (S, top 50%: -0.010 [-0.059, +0.039] on GSM8K, +0.009
+  [-0.043, +0.065] on MATH-500; all 12 high-minus-low intervals include 0). In both groups about
+  74% of GSM8K questions are neither hopeless nor easy, so the score finds no more fixable questions.
+- **Gate vs random allocation:** no accuracy gain at the same average samples or at the same average
+  tokens (GSM8K S gate -0.001 to -0.011; MATH-500 within about +/-0.005). Same with k=3 and k=5.
+- **Baselines:** Adaptive-Consistency and ESC reach the accuracy of fixed k=20 with 29% / 17% (GSM8K)
+  and 4% / 1% (MATH-500) fewer tokens.
+- **Latency (estimates, GSM8K, p50):** 1 sample 1.71 s, fixed k=20 9.82 s, Adaptive-Consistency
+  23.1 s, ESC 20.8 s. Parallel samples are cheap in time; sequential rounds are not. The HF router
+  prefill adds about 0.36 s per question.
+- **Caveats:** one model, two datasets; thresholds calibrated on 253 / 96 questions (not in the
+  intervals); MATH-500 has 6.2% greedy and 3.2% pool samples cut at max_tokens; latency uses 100
+  test questions per dataset and the p95 of multi-round methods is overstated.
+
 ## Next steps
 
-1. Pin model and tokenizer SHAs in `configs/experiments/olmoe_{gsm8k,math500}.yaml`.
-2. Bulk-generate OLMoE on GSM8K and MATH-500 on the L4 (about 2.4 h, plan 3 h; not started,
-   waiting for the user's go).
-3. First AUROC table and accuracy-vs-tokens curves (`score_router_traces.py`, `make_results.py`).
-4. M6: write the separate-process timing harness (`evaluation/latency.py`).
-5. Later: Qwen needs a 40 GB GPU or two L4s; M2 / M4 / M5 open items above.
+1. Team review of the OLMoE results above. Decide how to treat the ppl baseline (its AUROC is below
+   0.5; it is reported as computed, not flipped).
+2. Decide whether to replicate on Qwen1.5-MoE (needs a 40 GB GPU or two L4s), given that C2 is not
+   supported on OLMoE, and what else M7 should cover.
+3. M6: a directly timed end-to-end run of each policy on a subset to validate the replay estimates;
+   optional bootstrap intervals for the latency percentiles.
+4. M4: choose layers and aggregation on the calibration split only; add AUROC vs pool-majority error.
+5. Decide where the generated artifacts are shared (`runs/olmoe-1b-7b/{gsm8k,math500}`).
 
 ## Decision log
 
@@ -253,3 +278,8 @@ transformers 5.20, now blocked by `datasets<4` in the data extra.
 | 2026-12-05 | Install recipe: NVIDIA driver 580-server on a bare Ubuntu 22.04 GCP image; `transformers==4.57.6`, `huggingface-hub<1.0`, and `datasets<4` in the data extra | the plain editable install pulled datasets 5 -> hub 1.x -> transformers 5.20, outside the verified vLLM 0.10.1.1 stack; 560 and 570 are not in the jammy server-driver repos |
 | 2026-12-05 | M6 latency on one L4: HF router prefill and vLLM calls timed in separate processes and summed per question (labeled an estimate, design 7.4); the co-resident direct check is optional, OLMoE only, on a 40 GB GPU if one is available | user confirmation; two OLMoE copies (~26 GB) do not fit one L4 |
 | 2026-12-05 | OLMoE bulk generation is not started yet | user instruction |
+| 2026-12-06 | OLMoE `revision` pinned to `7f1c97f4...` (the commit the pilot downloaded) in both experiment configs before bulk generation | closes the M3 pin TODO; run manifests record the resolved commit (`c2b9308`) |
+| 2026-12-06 | OLMoE bulk generation done on one L4 and validated (`validate_artifacts` PASS on GSM8K and MATH-500). MATH-500: 6.2% of greedy and 3.2% of pool samples hit max_tokens | pool stage took about 37 min for GSM8K; truncation affects every method alike, so no rerun |
+| 2026-12-06 | Report paired-bootstrap 95% intervals over test questions; compare the gate with random allocation as an expected value, at the gate's realized average k and at equal average tokens | one seeded random draw has its own noise, and equal k can still mean different cost (`c2b9308`, `1659335`) |
+| 2026-12-06 | C2 is tested directly: accuracy gain from 1 to k samples in high- vs low-score groups, cut at calibration-split quantiles | the gate comparison alone cannot say why the gate does not help (`1659335`) |
+| 2026-12-06 | M6 harness: batch size 1, 100 test questions per dataset, HF router prefill and vLLM calls timed in separate processes, reported as estimates with "sequential" and "ideal" numbers | design 7.4 and the 2026-12-05 decision (`9b7ff48`) |
