@@ -14,7 +14,6 @@ from typing import Any
 
 from ...config import ModelConfig, SamplingParams, VLLMConfig
 from ...models.loading import base_provenance, model_source
-from ...models.registry import get_model_spec
 from ...keys import make_sample_key
 from ...types import GenerationResult, SampleRecord, TokenizedPrompt
 from .base import SamplingBackend, check_source, request_seed
@@ -56,12 +55,6 @@ def vllm_engine_kwargs(model_config: ModelConfig, cfg: VLLMConfig) -> dict[str, 
         raise ValueError(
             f"VLLMConfig.extra must not set managed engine arguments {collisions}; "
             "set them through ModelConfig / VLLMConfig fields instead"
-        )
-    spec = get_model_spec(model_config.key)
-    if spec.synthetic and not model_config.local_path:
-        raise ValueError(
-            f"{spec.key} is synthetic; materialize it with models.tiny.materialize_tiny_model() "
-            "and set model.local_path to serve it with vLLM"
         )
     kwargs: dict[str, Any] = dict(
         model=model_source(model_config),

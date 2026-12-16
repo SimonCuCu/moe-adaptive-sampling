@@ -23,15 +23,14 @@ DTypeName = Literal["auto", "bfloat16", "float16", "float32"]
 class ModelConfig:
     """Which checkpoint to load and where to put it.
 
-    `key` is a registry key (see `models/registry.py`), e.g. `olmoe-1b-7b`,
-    `qwen1.5-moe-a2.7b`, or a tiny synthetic model such as `tiny-olmoe`.
+    `key` is a registry key (see `models/registry.py`), e.g. `olmoe-1b-7b` or
+    `qwen1.5-moe-a2.7b`.
     """
 
     key: str
     # Overrides the registry HF id (e.g. to use a base instead of an instruct checkpoint).
     hf_id: str | None = None
-    # Load weights/tokenizer from a local directory instead of the Hub
-    # (also used for materialized tiny models served by vLLM).
+    # Load weights/tokenizer from a local directory instead of the Hub.
     local_path: str | None = None
     # Pin to a commit SHA before M3 so artifacts are bound to immutable weights.
     revision: str | None = None

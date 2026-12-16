@@ -1,4 +1,0 @@
-# Synthetic CPU test model (random weights, built in memory, no download).
-key: tiny-olmoe
-device: cpu
-dtype: float32

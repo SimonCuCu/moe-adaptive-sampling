@@ -1,7 +1,4 @@
-# GPU run for OLMoE-1B-7B on GSM8K (M3). Prompts come from the M2 prompting module.
-# Meant for one L4 (24 GB): HF extraction and vLLM sampling run as separate processes, so
-# only one copy of the model is on the GPU at a time. Fit not yet verified on a GPU; check it
-# with the pilot (scripts/run_pilot.py).
+# Run HF extraction and vLLM sampling in separate processes on one GPU.
 run_dir: runs/olmoe-1b-7b/gsm8k
 model:
   key: olmoe-1b-7b
@@ -21,7 +18,7 @@ sampling_backend:
   backend: vllm
   vllm:
     tensor_parallel_size: 1
-    gpu_memory_utilization: 0.9  # pilot candidate; vLLM runs alone (HF extraction is a separate process).
+    gpu_memory_utilization: 0.9  # vLLM runs alone (HF extraction is a separate process).
                                  # vLLM 0.10.1.1 refuses to start unless 0.9 x total GPU memory is free.
                                  # M6 latency runs (HF + vLLM on one GPU) set their own value.
     max_model_len: 4096           # = native max_position_embeddings of OLMoE-1B-7B (cannot go higher)

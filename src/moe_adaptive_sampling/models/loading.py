@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -12,7 +11,6 @@ import transformers
 from ..config import ModelConfig
 from .device import dtype_name, resolve_device, resolve_dtype
 from .registry import ModelSpec, check_spec_matches_config, get_model_spec
-from .tiny import build_tiny_model
 
 
 @dataclass
@@ -32,15 +30,6 @@ def model_source(model_config: ModelConfig) -> str:
     return model_config.hf_id or get_model_spec(model_config.key).hf_id
 
 
-def _uses_in_memory_tiny(model_config: ModelConfig, spec: ModelSpec) -> bool:
-    return spec.synthetic and not model_config.local_path
-
-
-@functools.lru_cache(maxsize=4)
-def _cached_tiny(key: str):
-    return build_tiny_model(key)
-
-
 def base_provenance(model_config: ModelConfig) -> dict[str, Any]:
     """Identity fields shared by every artifact produced with this model config."""
     spec = get_model_spec(model_config.key)
@@ -54,9 +43,6 @@ def base_provenance(model_config: ModelConfig) -> dict[str, Any]:
 
 
 def load_tokenizer(model_config: ModelConfig):
-    spec = get_model_spec(model_config.key)
-    if _uses_in_memory_tiny(model_config, spec):
-        return _cached_tiny(spec.key)[1]
     tokenizer = transformers.AutoTokenizer.from_pretrained(
         model_source(model_config),
         revision=model_config.tokenizer_revision or model_config.revision,
@@ -74,30 +60,26 @@ def load_hf_model(model_config: ModelConfig) -> LoadedModel:
     device = resolve_device(model_config.device)
     dtype = resolve_dtype(model_config.dtype, device)
 
-    if _uses_in_memory_tiny(model_config, spec):
-        model, tokenizer = _cached_tiny(spec.key)
-        model = model.to(device=device, dtype=dtype)
-    else:
-        tokenizer = load_tokenizer(model_config)
-        kwargs: dict[str, Any] = dict(
-            revision=model_config.revision,
-            dtype=dtype,
-            trust_remote_code=model_config.trust_remote_code,
-        )
-        if model_config.device_map is not None:
-            kwargs["device_map"] = model_config.device_map
-        if model_config.attn_implementation is not None:
-            kwargs["attn_implementation"] = model_config.attn_implementation
-        model = transformers.AutoModelForCausalLM.from_pretrained(model_source(model_config), **kwargs)
-        if model_config.device_map is None:
-            model = model.to(device)
+    tokenizer = load_tokenizer(model_config)
+    kwargs: dict[str, Any] = dict(
+        revision=model_config.revision,
+        dtype=dtype,
+        trust_remote_code=model_config.trust_remote_code,
+    )
+    if model_config.device_map is not None:
+        kwargs["device_map"] = model_config.device_map
+    if model_config.attn_implementation is not None:
+        kwargs["attn_implementation"] = model_config.attn_implementation
+    model = transformers.AutoModelForCausalLM.from_pretrained(model_source(model_config), **kwargs)
+    if model_config.device_map is None:
+        model = model.to(device)
     model.eval()
     check_spec_matches_config(spec, model.config)
 
     provenance = base_provenance(model_config)
     provenance.update(
         {
-            # Resolved Hub commit when available; None for local or synthetic models.
+            # Resolved Hub commit when available; None for local models.
             "resolved_commit": getattr(model.config, "_commit_hash", None),
             "dtype": dtype_name(dtype),
             "device": str(device),

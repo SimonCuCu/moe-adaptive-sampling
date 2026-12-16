@@ -1,8 +1,4 @@
-"""Canonical model entry points (design D8).
-
-Real checkpoints match the proposal: OLMoE-1B-7B (primary) and Qwen1.5-MoE-A2.7B
-(secondary). Tiny synthetic models share the same architecture classes so every code
-path can be exercised on CPU without network access.
+"""Supported MoE checkpoints.
 
 The expected architecture numbers are checked against the loaded HF config at load
 time, so a wrong checkpoint fails loudly instead of silently changing `E`.
@@ -67,34 +63,6 @@ _SPECS = [
         top_k=4,
         num_shared_experts=4,
         notes="Base checkpoint for few-shot CoT (open question 1).",
-    ),
-    # --- Tiny synthetic models (CPU tests) ------------------------------------ #
-    # Bump the "-vN" suffix of hf_id whenever tiny.py changes the architecture or
-    # weights: it is recorded as model_source, so artifacts from older tiny models
-    # fail the provenance binding check instead of being reused under the same key.
-    # This covers in-memory tiny models only: a materialized tiny model is identified by
-    # its local_path, so regenerate saved checkpoints into a new version-specific directory.
-    # v2: head_dim 64 (hidden 128, 2 heads) so vLLM can use FlashAttention.
-    ModelSpec(
-        key="tiny-olmoe",
-        hf_id="synthetic/tiny-olmoe-v2",
-        architecture="olmoe",
-        num_layers=2,
-        num_experts=8,
-        top_k=2,
-        synthetic=True,
-        notes="Random weights, char-level tokenizer; built offline by models/tiny.py.",
-    ),
-    ModelSpec(
-        key="tiny-qwen2-moe",
-        hf_id="synthetic/tiny-qwen2-moe-v2",
-        architecture="qwen2_moe",
-        num_layers=3,
-        num_experts=6,
-        top_k=2,
-        num_shared_experts=1,
-        synthetic=True,
-        notes="Layer 1 is dense (mlp_only_layers=[1]) to exercise MoE layer index mapping.",
     ),
 ]
 
