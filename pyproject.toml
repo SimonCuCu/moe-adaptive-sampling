@@ -20,8 +20,9 @@ dependencies = [
 [project.optional-dependencies]
 # vLLM pins its own torch/transformers versions; install it first on GPU machines.
 gpu = ["vllm>=0.10"]
-# Dataset loaders (GSM8K, MATH-500).
-data = ["datasets>=2.18"]
+# Dataset loaders (GSM8K, MATH-500). datasets >= 4 needs huggingface-hub 1.x, which pulls
+# transformers 5.x; vLLM 0.10.1.1 is verified with transformers 4.57 (hub < 1.0).
+data = ["datasets>=2.18,<4"]
 dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]

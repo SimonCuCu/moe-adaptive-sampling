@@ -22,8 +22,11 @@ GPU: install vLLM first (it pins torch), choosing a build that matches the NVIDI
 (`nvidia-smi` shows the highest supported CUDA version).
 
 ```bash
-# Verified recipe (L4, driver 560 / CUDA 12.6): torch 2.7.1+cu126, transformers 4.57.6
-pip install "vllm==0.10.1.1" "transformers>=4.56,<5" && pip install -e ".[gpu,data,dev]"
+# Verified recipe (L4; NVIDIA driver 560 / CUDA 12.6 and driver 580 / CUDA 13.0):
+# vllm 0.10.1.1, torch 2.7.1+cu126, transformers 4.57.6, datasets 3.6.0, huggingface-hub 0.36.2
+pip install "vllm==0.10.1.1" "transformers==4.57.6" "huggingface-hub<1.0"
+pip install -e ".[gpu,data,dev]"   # the data extra pins datasets<4 (datasets 4+ pulls transformers 5)
+pip check
 
 # Generic, unpinned: latest vLLM; recent wheels ship torch for CUDA 13 (driver >= 580)
 pip install vllm && pip install -e ".[gpu,data,dev]"
@@ -64,8 +67,8 @@ cat runs/pilot/olmoe-1b-7b/pilot_report.md
 
 Each stage (prepare, tokenize, prompt traces, pool, greedy, greedy response traces,
 validate, score) runs in its own process, as in bulk generation: HF extraction and vLLM
-sampling never share the GPU, which should let one L4 (24 GB) hold OLMoE (not yet verified
-on a GPU). The input is checked before any GPU work: cached pilot data with more questions
+sampling never share the GPU, so one L4 (24 GB) holds OLMoE (verified 2026-12-05: vLLM peak
+21.2 GiB, about 15 min for the default pilot; results in `PROGRESS.md`). The input is checked before any GPU work: cached pilot data with more questions
 than `--limit` is refused. The report lists per-stage wall time, GPU memory at start and
 peak, host-RAM peak, truncation, missing `\boxed{}` answers, accuracy, artifact sizes, disk
 before and after, and a low-high time range and disk extrapolated to the full datasets
@@ -78,8 +81,7 @@ with a tiny config is a CPU dry run.
 
 The generation configs give vLLM `gpu_memory_utilization: 0.9`. vLLM 0.10.1.1 refuses to
 start unless that share of the GPU is free, so stop anything else using the card first.
-Suggested machine (not yet tried): GCP g2-standard-12 (1 x L4, 12 vCPU, 48 GB RAM), 100 GB
-pd-balanced disk.
+Machine used: GCP g2-standard-12 (1 x L4, 12 vCPU, 48 GB RAM), 100 GB disk.
 
 ## Code structure
 

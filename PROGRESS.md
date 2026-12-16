@@ -21,10 +21,10 @@ in `design.md` section 6; this file tracks where we are against them.
 | M0 | Design | done | `design.md` v2, reviewed by Codex |
 | M1 | Inference foundation (HF + vLLM) | done | CPU + tiny-model GPU verified (`97920b9`) |
 | M2 | Data and prompting | in progress | GSM8K + MATH-500 loaders, split, chat CoT prompt, extraction, grading |
-| M3 | Artifact generation (GPU) | in progress | `validate_artifacts` done; L4 configs and pilot runner ready; pilot not run yet |
+| M3 | Artifact generation (GPU) | in progress | L4 pilot passed (one L4 holds OLMoE); bulk generation not run yet |
 | M4 | Uncertainty scoring, S(q) | in progress | S(q), per-layer, max, LM baseline, AUROC |
 | M5 | Policies and simulation | in progress | threshold policy, calibration, simulator, all baselines |
-| M6 | Latency | not started | protocol in `design.md` 7.4 |
+| M6 | Latency | not started | protocol in `design.md` 7.4; on an L4, components timed in separate processes |
 | M7 | Ablations and second model | not started | |
 
 ## M1 Inference foundation
@@ -69,6 +69,12 @@ Done:
 - [x] `prompting.ChatCoTTemplate` (asks for `\boxed{}`) and `build_prompts` (`152a3f7`; new)
 - [x] `answers.extract_answer`: last `\boxed{...}`, nested braces kept (`152a3f7`; adapted
       from `utils.extract_answer`, which read `Final answer:`)
+- [x] Answer-phrase fallback in `answers.extract_answer` (`2cb0136`): only when there is no
+      complete `\boxed{}`, take the answer after the last "The [final] answer is" / "The final
+      answer:" (GSM8K: the stated number, the result after the last "=" of a calculation, none for a bare calculation). Same rule for pool, greedy and every
+      method. On the L4 pilot (25 questions each, pool n=20): missing answers GSM8K 17.0% ->
+      0.4%, MATH-500 19.8% -> 2.2%; pool accuracy 27.6% -> 35.6% (+40 samples) and 8.8% ->
+      10.6% (+9); greedy unchanged (36.0%, 8.0%).
 - [x] `answers.normalize_answer` (`152a3f7`; `utils.normalize` as is)
 - [x] `answers.is_correct`, `grade_samples`; graded samples carry `num_tokens` (`152a3f7`;
       adapted from `grade.py`)
@@ -164,25 +170,37 @@ Open:
       memory warning is attached to the pool / greedy stage even when it fails to start.
       `--overwrite --no-response-traces` is refused while old response traces exist (use a
       fresh `--out-dir`). CPU dry run with the tiny model passes.
-- [ ] Pilot on one L4: `python scripts/run_pilot.py`; first run of the real OLMoE through
-      this code on a GPU, and the check that `gpu_memory_utilization` 0.9 fits. Machine
-      (recommended, not provisioned yet): g2-standard-12 (12 vCPU, 48 GB RAM), 100 GB
-      pd-balanced disk.
+- [x] Pilot on one L4 (2026-12-05, `2cb0136`; artifacts in `runs/pilot/`, not in
+      git): `python scripts/run_pilot.py` on g2-standard-12 (1 x L4 23,034 MiB, 12 vCPU,
+      47 GB RAM, 97 GB disk), 25 questions each of GSM8K and MATH-500, both runs `ok`, about
+      15 min in total. First run of the real OLMoE through this code on a GPU.
+      - Fit: vLLM peak 21,211 MiB with `gpu_memory_utilization` 0.9 (card idle at start);
+        HF extraction peak 13.6-13.9 GiB; host RAM peak about 8 GB.
+      - Disk: model weights 12.9 GB (HF cache), venv 8.2 GB, pilot output 44 MB; full-run
+        artifacts estimated at about 1.5 GB.
+      - Throughput (pool): GSM8K 1,448 tok/s, MATH-500 1,099 tok/s. Mean output length 177 /
+        285 tokens (p95 352 / 728); truncated 0.8% / 1.8%, so `max_tokens` 512 / 1024 suffice.
+      - Full-run time: report range 2.2-6.8 h. Codex and Claude read it as about 2.4 h (plan
+        for 3 h): the high bound scales one-off costs (first weight download, model loads)
+        by the question count; timed compute alone is about 2 h. Not measured at full scale.
+      - Missing `\boxed{}`: 17% / 20% of pool samples, almost all ending in "The answer is:"
+        -> answer-phrase fallback above.
+- [x] Run `validate_artifacts` on the pilot (both runs pass).
 - [x] Implement `evaluation.validate_artifacts` (`1229297`): complete question set, one
       finite full-E trace with aligned LM stats per question, 20 pool + 1 greedy samples,
       matching identities; reports every problem, never raises. CLI:
       `python scripts/validate_artifacts.py --run-dir <run> --questions <questions.jsonl>`
       (`--pool-size` for non-default runs, `--skip-tensors` for a fast check).
-- [ ] Run `validate_artifacts` on the pilot and on the full run.
+- [ ] Run `validate_artifacts` on the full run.
 
 ## Owned by later milestones
 
 - M6: batch-size-1, warmed, end-to-end timing at the actual `k` and rounds, with
   synchronized HF costs. M1 batch timings do not give per-question policy latency.
-- M6 on our GPUs (open, decide at M6): one L4 cannot hold HF and vLLM OLMoE together, so on
-  an L4 the components can only be timed in separate processes and summed (an estimate,
-  as design 7.4 already labels replayed latency). The direct co-resident check needs a
-  40 GB GPU (OLMoE only); Qwen cannot be co-resident on any GPU we can get.
+- M6 on our GPUs (decided 2026-12-05, see the decision log): on one L4 the HF router prefill
+  and the vLLM calls are timed in separate processes and summed per question (an estimate,
+  design 7.4). The direct co-resident check is optional and only possible for OLMoE on a
+  40 GB GPU; Qwen cannot be co-resident on any GPU we can get.
 
 ## Verified environments
 
@@ -190,18 +208,24 @@ Open:
 |-------------|-------|--------|
 | macOS, CPU | torch 2.11, transformers 5.7 | CPU suite passes |
 | GCP L4 (24 GB), driver 560 / CUDA 12.6 | vLLM 0.10.1.1, torch 2.7.1+cu126, transformers 4.57.6 | CPU + GPU suites pass (108 tests, 6 GPU) |
+| GCP g2-standard-12 (1 x L4), Ubuntu 22.04, kernel 6.8.0-1077-gcp, driver 580.196.07 (`nvidia:580-server`) / CUDA 13.0 | Python 3.10, vLLM 0.10.1.1, torch 2.7.1+cu126, transformers 4.57.6, datasets 3.6.0, huggingface-hub 0.36.2 | CPU 132 + GPU 6 tests pass; real OLMoE pilot `ok` (2026-12-05) |
 
-The L4 is also the M3 machine for OLMoE (decision log 2026-12-05). No 80 GB GPU is
-available; Qwen1.5-MoE (about 29 GB of bf16 weights) needs a 40 GB GPU or two L4s.
+The L4 is also the M3 machine for OLMoE (decision log 2026-12-05); the pilot confirmed the
+fit. No 80 GB GPU is available; Qwen1.5-MoE (about 29 GB of bf16 weights) needs a 40 GB GPU
+or two L4s. Driver install on a bare GCP Ubuntu image: `sudo ubuntu-drivers install --gpgpu
+nvidia:580-server` and `nvidia-utils-580-server`, then `sudo modprobe nvidia` (no reboot
+needed with Secure Boot off). Install the Python packages with the README recipe: a plain
+`pip install -e ".[gpu,data,dev]"` used to pull datasets 5 -> huggingface-hub 1.x ->
+transformers 5.20, now blocked by `datasets<4` in the data extra.
 
 ## Next steps
 
-1. Codex review, then commit the L4 configs and the pilot runner.
-2. Run `scripts/run_pilot.py` on one L4; read `pilot_report.md` (fit, time, disk,
-   truncation, missing `\boxed{}`) and adjust `max_tokens` or the prompt if needed.
-3. Pin model and tokenizer SHAs, then bulk-generate OLMoE on GSM8K and MATH-500 on the L4.
-4. First AUROC table and accuracy-vs-tokens curves (`score_router_traces.py`, `make_results.py`).
-5. Later: Qwen and the M6 direct check need a 40 GB GPU; M2 / M4 / M5 open items above.
+1. Pin model and tokenizer SHAs in `configs/experiments/olmoe_{gsm8k,math500}.yaml`.
+2. Bulk-generate OLMoE on GSM8K and MATH-500 on the L4 (about 2.4 h, plan 3 h; not started,
+   waiting for the user's go).
+3. First AUROC table and accuracy-vs-tokens curves (`score_router_traces.py`, `make_results.py`).
+4. M6: write the separate-process timing harness (`evaluation/latency.py`).
+5. Later: Qwen needs a 40 GB GPU or two L4s; M2 / M4 / M5 open items above.
 
 ## Decision log
 
@@ -224,3 +248,8 @@ available; Qwen1.5-MoE (about 29 GB of bf16 weights) needs a 40 GB GPU or two L4
 | 2026-12-05 | Bulk generation runs HF extraction and vLLM sampling as separate processes, one model on the GPU at a time; generation configs give vLLM `gpu_memory_utilization` 0.9 as the pilot candidate (fit on an L4 pending GPU verification). HF and vLLM share a GPU only in M6 latency runs, which set their own value | 0.6 assumed a co-resident HF model and leaves no KV-cache room on an L4 (OLMoE weights ~12.9 GiB of ~22.5 GiB usable); vLLM 0.10.1.1 needs 0.9 x total free at start, so the card must be otherwise idle |
 | 2026-12-05 | OLMoE first, on one L4. Machine shape is a recommendation, not provisioned: g2-standard-12 (12 vCPU, 48 GB RAM, the shape the user asked about) with a 100 GB pd-balanced disk | user choice (one L4, OLMoE first); Qwen (~29 GB in bf16) does not fit an L4 |
 | 2026-12-05 | The pilot uses the bulk-run configs unchanged (only `run_dir` is overridden), 25 questions per dataset; time is extrapolated as a low-high range under a stated linear assumption | extrapolation needs pilot and bulk settings to match; length mix, batching, padding and KV-cache preemption at full scale can move throughput either way, so no single number is claimed |
+| 2026-12-05 | L4 pilot verdict: one L4 (24 GB) holds OLMoE with HF and vLLM in separate processes at `gpu_memory_utilization` 0.9; full run planned at about 2.4 h (3 h budget) | measured on g2-standard-12: vLLM peak 21,211 / 23,034 MiB, HF peak 13.9 GiB, both pilot runs `ok`; fit pending at full scale only for longer inputs and larger batches |
+| 2026-12-05 | Keep the chat CoT prompt; grading falls back to the last "The [final] answer is" / "The final answer:" phrase when there is no complete `\boxed{}` (GSM8K: the stated number, the result after the last "=" of a calculation, none for a bare calculation). A complete box still wins. Extends the 2026-11-23 boxed-only rule | OLMoE-Instruct ends 17-20% of samples with "The answer is:" instead of a box; changing the prompt would change the S(q) inputs, grading is offline. Decided by Claude and Codex at the user's request |
+| 2026-12-05 | Install recipe: NVIDIA driver 580-server on a bare Ubuntu 22.04 GCP image; `transformers==4.57.6`, `huggingface-hub<1.0`, and `datasets<4` in the data extra | the plain editable install pulled datasets 5 -> hub 1.x -> transformers 5.20, outside the verified vLLM 0.10.1.1 stack; 560 and 570 are not in the jammy server-driver repos |
+| 2026-12-05 | M6 latency on one L4: HF router prefill and vLLM calls timed in separate processes and summed per question (labeled an estimate, design 7.4); the co-resident direct check is optional, OLMoE only, on a 40 GB GPU if one is available | user confirmation; two OLMoE copies (~26 GB) do not fit one L4 |
+| 2026-12-05 | OLMoE bulk generation is not started yet | user instruction |

@@ -1,6 +1,6 @@
 # Design: Router Uncertainty as a Signal for Adaptive Sampling in MoE LMs
 
-Status: v2 (revised after Codex review of v1); compute update 2026-12-05 (sections 7.1, 10)
+Status: v2 (revised after Codex review of v1); compute update 2026-12-05 (sections 7.1, 7.3, 7.4, 10)
 Source: `proposal.pdf`
 
 ## 1. Goal
@@ -282,6 +282,10 @@ validate_artifacts(run_dir) -> ValidationReport        # M3 gate
 
 ### 7.3 Answers and voting
 
+- Answer extraction: the contents of the last complete `\boxed{}`; only if there is none,
+  the answer after the last "The [final] answer is" / "The final answer:" phrase (GSM8K: the
+  stated number; after the last "=" of a calculation; none for a bare calculation). The same rule applies to every sample and method (2026-12-05;
+  OLMoE-Instruct often ends with that phrase instead of a box).
 - Unparseable answers are `None`. They are excluded from voting. If all answers are
   `None`, the question is counted as incorrect.
 - Ties are broken by the answer whose first occurrence has the lowest sample index.
@@ -295,9 +299,12 @@ validate_artifacts(run_dir) -> ValidationReport        # M3 gate
   p50/p95 are computed over those totals. Percentiles of components are never added.
 - **Measurement setup.** Batch size 1, warmed engines (discard the first N requests),
   `torch.cuda.synchronize()` around HF timings, wall-clock timing around each vLLM call.
-  HF model and vLLM engine are co-resident on the same GPU (vLLM
-  `gpu_memory_utilization` lowered so both fit). vLLM prefix caching is **disabled** for
-  the main numbers so repeated prompts do not get free prefill.
+  On one L4 (our GPU, 2026-12-05) the HF model and the vLLM engine do not fit together, so
+  HF router prefill and the vLLM calls are timed in separate processes on the same GPU type
+  and summed per question. If a 40 GB GPU is available, a co-resident run (vLLM
+  `gpu_memory_utilization` lowered so both fit) is the optional direct check, OLMoE only.
+  vLLM prefix caching is **disabled** for the main numbers so repeated prompts do not get
+  free prefill.
 - **Replay vs. direct.** Latency computed by combining per-question component timings
   is labeled an **estimate**. A small directly timed run of each policy end to end, on a
   subset, validates the estimate. "Measured end-to-end latency" is only claimed for the
@@ -360,6 +367,7 @@ validate_artifacts(run_dir) -> ValidationReport        # M3 gate
    Mitigation: also compute `S(q)` over question tokens only, using span metadata from
    the prompt builder (M2/M4).
 6. **GPU budget** (2026-12-05). One L4 (24 GB) is available, at most 40 GB, no 80 GB.
-   OLMoE should run on an L4 with separate processes (7.1; pending the GPU pilot). Qwen1.5-MoE (about 29 GB in bf16)
+   OLMoE runs on an L4 with separate processes (7.1; confirmed by the 2026-12-05 pilot:
+   vLLM peak 21.2 of 22.5 GiB). Qwen1.5-MoE (about 29 GB in bf16)
    needs a 40 GB GPU or two L4s. The co-resident direct latency check of 7.4 fits only
    OLMoE on a 40 GB GPU; on an L4 latency is limited to component timings (an estimate).
